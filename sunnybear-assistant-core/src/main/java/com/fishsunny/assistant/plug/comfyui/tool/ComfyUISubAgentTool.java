@@ -34,11 +34,12 @@ public class ComfyUISubAgentTool implements SubAgentComponent, MultimodalResultA
 
     private static final Logger log = LoggerFactory.getLogger(ComfyUISubAgentTool.class);
 
-    /** 子 Agent 可用工具：查资源 + 查工作流 + 生图（图片由主工具拉取） */
+    /** 子 Agent 可用工具：查资源 + 查工作流 + 上传参考图 + 生图（图片由主工具拉取） */
     private static final Set<String> SUB_AGENT_TOOLS = Set.of(
-            ComfyUIResourcesTool.NAME,  // comfyui_resources
-            ComfyUIGenerateTool.NAME,   // comfyui_generate
-            ComfyUIWorkflowTool.NAME    // comfyui_workflow
+            ComfyUIResourcesTool.NAME,      // comfyui_resources
+            ComfyUIGenerateTool.NAME,       // comfyui_generate
+            ComfyUIWorkflowTool.NAME,       // comfyui_workflow
+            ComfyUIUploadImageTool.NAME     // comfyui_upload_image
     );
 
     private final ObjectMapper objectMapper;
@@ -221,16 +222,20 @@ public class ComfyUISubAgentTool implements SubAgentComponent, MultimodalResultA
                 ## 工具
                 - **comfyui_resources** — 查询可用模型清单、采样器、调度器。**生图前必须先调用。**
                 - **comfyui_workflow** — 管理工作流文件。支持 list（列出可用工作流）和 detail（获取工作流详情）。
+                - **comfyui_upload_image** — 把参考图上传到 ComfyUI 的 input 目录，返回可填进 LoadImage 的文件名。**只在需要参考图（图生图 / ControlNet / 局部重绘）时调用。**
                 - **comfyui_generate** — 提交 workflow JSON 执行生图，自动等待完成。
 
                 ## 流程（必须按序）
                 1. 调用 comfyui_resources 获取可用模型列表。
                 2. 如果用户指定了工作流名称，先调用 comfyui_workflow（action=detail）加载该工作流 JSON；
                    如果不确定有哪些工作流，先调用 comfyui_workflow（action=list）查看可用列表。
-                3. 根据用户需求调整/构建 workflow JSON；
+                3. 需要参考图时，先调用 comfyui_upload_image 上传（images 支持 sessionId:相对路径），
+                   拿到返回里每个条目的 imageRef，填进 LoadImage 节点的 image 字段（不要填 remotePath）；
+                   不需要参考图时跳过这一步。
+                4. 根据用户需求调整/构建 workflow JSON；
                    模型名必须来自 comfyui_resources 的返回结果。
-                4. 调用 comfyui_generate 提交执行。
-                5. 简单汇报结果即可。
+                5. 调用 comfyui_generate 提交执行。
+                6. 简单汇报结果即可。
 
                 ## 输出格式
                 "✅ 生成成功 — 模型: xxx, 种子: 42"

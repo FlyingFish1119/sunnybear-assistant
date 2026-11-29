@@ -147,6 +147,112 @@ public class ComfyUIService {
         return node.toString();
     }
 
+    // ==================== 参考图上传 ====================
+
+    /**
+     * 把本机图片经卫星上传通道推到 ComfyUI 的 input 目录，供 LoadImage / LoadImageMask 等节点引用。
+     * <p>
+     * 不走 ComfyUI 的 {@code POST /upload/image}：文件本来就在本机，经桥接通道直传更省一层，
+     * 也没有 multipart 拼装。同名直接覆盖（卫星端落盘即 TRUNCATE_EXISTING），不做改名。
+     * </p>
+     *
+     * @param sources  本机图片路径列表，支持绝对路径与 {@code sessionId:相对路径}
+     * @param subdir   input 目录下的子目录（可空，空则落在 input 根目录）
+     * @param sessionId 当前会话 ID，用于解析会话沙箱路径
+     * @return JSON：{uploaded:[{fileName,imageRef,remotePath,size}], failed:[{source,error}], inputDir}
+     *         <p>imageRef 是可直接填进 LoadImage 节点 image 字段的值（相对 input 目录，带子目录前缀）。</p>
+     */
+    public String uploadImages(List<String> sources, String subdir, String sessionId)
+            throws ToolExecutor.ToolExecuteException {
+        if (sources == null || sources.isEmpty()) {
+            throw new ToolExecutor.ToolExecuteException("参数 images 不能为空");
+        }
+        if (sessionId == null) {
+            throw new ToolExecutor.ToolExecuteException("ComfyUI 操作需要会话上下文");
+        }
+        if (!StringUtils.hasText(config.getDevice())) {
+            throw new ToolExecutor.ToolExecuteException("未配置 ComfyUI 卫星机（plug.comfyui.device）");
+        }
+
+        Path remoteDir = resolveInputDir(subdir);
+        Path inputBase = Paths.get(config.getInputDir().trim()).toAbsolutePath().normalize();
+        String relativePrefix = inputBase.relativize(remoteDir).toString().replace('\\', '/');
+
+        List<Map<String, Object>> uploaded = new ArrayList<>();
+        List<Map<String, Object>> failed = new ArrayList<>();
+
+        for (String source : sources) {
+            if (!StringUtils.hasText(source)) {
+                continue;
+            }
+            String trimmed = source.trim();
+            Path local;
+            try {
+                local = sessionFileManager.resolveToolPath(trimmed, sessionId).path();
+            } catch (Exception e) {
+                failed.add(failure(trimmed, "路径解析失败: " + e.getMessage()));
+                continue;
+            }
+            if (!Files.isRegularFile(local)) {
+                failed.add(failure(trimmed, "本机文件不存在或不是普通文件: " + local));
+                continue;
+            }
+
+            String fileName = SessionFileManager.sanitizeFileName(local.getFileName().toString());
+            String remotePath = remoteDir.resolve(fileName).toString();
+            try {
+                SatelliteBridgeService.UploadResult result =
+                        bridgeService.upload(config.getDevice(), local, remotePath);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("fileName", fileName);
+                item.put("imageRef", relativePrefix.isEmpty() ? fileName : relativePrefix + "/" + fileName);
+                item.put("remotePath", result.remotePath());
+                item.put("size", result.size());
+                uploaded.add(item);
+                log.info("参考图已上传到 ComfyUI input: {} -> {}", local, remotePath);
+            } catch (Exception e) {
+                failed.add(failure(trimmed, e.getMessage()));
+            }
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("inputDir", remoteDir.toString());
+        payload.put("uploaded", uploaded);
+        payload.put("failed", failed);
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (Exception e) {
+            throw new ToolExecutor.ToolExecuteException("组装上传结果失败: " + e.getMessage());
+        }
+    }
+
+    /** 解析 input 目录下的目标子目录，挡掉绝对路径与 {@code ..} 回溯 */
+    private Path resolveInputDir(String subdir) throws ToolExecutor.ToolExecuteException {
+        if (!StringUtils.hasText(config.getInputDir())) {
+            throw new ToolExecutor.ToolExecuteException("未配置 ComfyUI input 目录（plug.comfyui.input-dir）");
+        }
+        Path base = Paths.get(config.getInputDir().trim()).toAbsolutePath().normalize();
+        if (!StringUtils.hasText(subdir)) {
+            return base;
+        }
+        String relative = subdir.trim().replace('\\', '/');
+        if (relative.startsWith("/") || relative.contains(":") || relative.contains("..")) {
+            throw new ToolExecutor.ToolExecuteException("参数 subdir 只能是 input 目录内的相对子目录: " + subdir);
+        }
+        Path target = base.resolve(relative).normalize();
+        if (!target.startsWith(base)) {
+            throw new ToolExecutor.ToolExecuteException("参数 subdir 越出 input 目录: " + subdir);
+        }
+        return target;
+    }
+
+    private static Map<String, Object> failure(String source, String error) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("source", source);
+        item.put("error", error);
+        return item;
+    }
+
     // ==================== 图片下载 ====================
 
     /**

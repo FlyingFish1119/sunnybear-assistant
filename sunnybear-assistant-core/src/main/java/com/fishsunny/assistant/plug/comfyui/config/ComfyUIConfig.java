@@ -43,6 +43,13 @@ public class ComfyUIConfig {
     @Value("${plug.comfyui.output-dir:}")
     private String outputDir;
 
+    /**
+     * ComfyUI 输入目录（卫星机本地绝对路径），参考图上传到这里。
+     * <p>与 output-dir 对称：LoadImage / LoadImageMask 等节点只认这个目录下的文件。</p>
+     */
+    @Value("${plug.comfyui.input-dir:}")
+    private String inputDir;
+
     /** 生图等待上限（秒） */
     @Value("${plug.comfyui.generate-timeout-s:1800}")
     private int generateTimeoutS;
