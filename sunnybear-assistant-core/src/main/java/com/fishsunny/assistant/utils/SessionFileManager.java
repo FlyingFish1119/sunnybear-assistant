@@ -493,14 +493,17 @@ public class SessionFileManager {
     public List<ChatMessage> loadSessionFile(List<ChatMessage> messages) {
         List<ChatMessage> afterLoadFileMessage = new ArrayList<>();
         for (ChatMessage message : messages) {
-            List<MessageContent> contents = readAndReplaceContentFile(message.getContents());
+            // 仅 user 消息标注媒体引用名：展开成 data URI 后文件名丢失，模型就看不到用户传的是什么；
+            // tool 消息不标注，否则会污染工具返回的 JSON
+            boolean injectMediaRef = ChatMessage.ROLE_USER.equals(message.getRole());
+            List<MessageContent> contents = readAndReplaceContentFile(message.getContents(), injectMediaRef);
             message.setContents(contents);
             afterLoadFileMessage.add(message);
         }
         return afterLoadFileMessage;
     }
 
-    private List<MessageContent> readAndReplaceContentFile(List<MessageContent> contents) {
+    private List<MessageContent> readAndReplaceContentFile(List<MessageContent> contents, boolean injectMediaRef) {
         if (contents == null) {
             return new ArrayList<>();
         }
@@ -526,6 +529,9 @@ public class SessionFileManager {
                     }
                     byte[] scaled = downscaleImage(ObjectUtils.getFileExtension(url), bytes);
                     String dataUrl = ObjectUtils.encodeToDataUrl(url, scaled);
+                    if (injectMediaRef) {
+                        messageContents.add(new TextContent("[图片: " + url + "]"));
+                    }
                     messageContents.add(new ImageContent(dataUrl));
                 } catch (Exception e) {
                     log.error("Error loading image file: {}", url, e);
@@ -546,6 +552,9 @@ public class SessionFileManager {
                         continue;
                     }
                     String dataUrl = ObjectUtils.encodeToDataUrl(url, bytes);
+                    if (injectMediaRef) {
+                        messageContents.add(new TextContent("[视频: " + url + "]"));
+                    }
                     messageContents.add(new VideoContent(dataUrl));
                 } catch (Exception e) {
                     log.error("Error loading video file: {}", url, e);
@@ -566,6 +575,9 @@ public class SessionFileManager {
                         continue;
                     }
                     String dataUrl = ObjectUtils.encodeToDataUrl(url, bytes);
+                    if (injectMediaRef) {
+                        messageContents.add(new TextContent("[音频: " + url + "]"));
+                    }
                     messageContents.add(new AudioContent(dataUrl));
                 } catch (Exception e) {
                     log.error("Error loading audio file: {}", url, e);

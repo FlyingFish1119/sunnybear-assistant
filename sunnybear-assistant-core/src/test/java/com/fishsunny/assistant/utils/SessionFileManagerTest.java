@@ -10,13 +10,28 @@ package com.fishsunny.assistant.utils;
  * @Date 2026/9/11
  */
 
+import com.fishsunny.assistant.config.AssistantPathConfig;
+import com.fishsunny.assistant.engine.protocol.project.entity.message.ChatMessage;
+import com.fishsunny.assistant.engine.protocol.project.entity.message.content.MessageContent;
+import com.fishsunny.assistant.engine.protocol.project.entity.message.content.audio.AudioContent;
+import com.fishsunny.assistant.engine.protocol.project.entity.message.content.image.ImageContent;
+import com.fishsunny.assistant.engine.protocol.project.entity.message.content.text.TextContent;
+import com.fishsunny.assistant.engine.protocol.project.entity.message.content.video.VideoContent;
+import com.fishsunny.assistant.settings.UserSettings;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -130,5 +145,124 @@ class SessionFileManagerTest {
 
         assertThrows(IllegalArgumentException.class,
                 () -> SessionFileManager.resolveUnder(base, "../escape.txt"));
+    }
+
+    /* ======================== 媒体引用名注入 ======================== */
+
+    private static final byte[] IMAGE_BYTES = "fake-png-bytes".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] VIDEO_BYTES = "fake-mp4-bytes".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] AUDIO_BYTES = "fake-mp3-bytes".getBytes(StandardCharsets.UTF_8);
+
+    /** 指向临时目录的实例：会话文件必须真落在 @TempDir 下，不能污染 user.dir */
+    private SessionFileManager managerAt(Path baseDir) {
+        AssistantPathConfig pathConfig = new AssistantPathConfig();
+        ReflectionTestUtils.setField(pathConfig, "fileBasePath", baseDir.toString());
+        // 关闭图片压缩，data URI 才能与写入的字节一一对应
+        return new SessionFileManager(pathConfig, new UserSettings().setMaxImageEdgePixel(0));
+    }
+
+    /** 把字节写到 {baseDir}/session/{sessionId}/file 下，模拟上传落盘后的真实会话文件 */
+    private String writeSessionMedia(Path baseDir, String fileName, byte[] data) throws Exception {
+        Path fileDir = baseDir.resolve("session").resolve(SESSION_ID).resolve("file");
+        Files.createDirectories(fileDir);
+        Files.write(fileDir.resolve(fileName), data);
+        return SESSION_ID + ":" + fileName;
+    }
+
+    private List<String> textContents(List<MessageContent> contents) {
+        return contents.stream()
+                .filter(TextContent.class::isInstance)
+                .map(TextContent.class::cast)
+                .map(TextContent::getContent)
+                .toList();
+    }
+
+    private long countTag(List<MessageContent> contents, String tag) {
+        return contents.stream()
+                .filter(TextContent.class::isInstance)
+                .map(TextContent.class::cast)
+                .filter(text -> text.getContent() != null && text.getContent().contains(tag))
+                .count();
+    }
+
+    @Test
+    void injectsMediaRefBeforeEachMediaBlockForUserMessage(@TempDir Path dir) throws Exception {
+        SessionFileManager tempManager = managerAt(dir);
+        String imageRef = writeSessionMedia(dir, "img.png", IMAGE_BYTES);
+        String videoRef = writeSessionMedia(dir, "clip.mp4", VIDEO_BYTES);
+        String audioRef = writeSessionMedia(dir, "voice.mp3", AUDIO_BYTES);
+
+        ChatMessage message = new ChatMessage().user("看看这些");
+        message.getContents().add(new ImageContent(imageRef));
+        message.getContents().add(new VideoContent(videoRef));
+        message.getContents().add(new AudioContent(audioRef));
+
+        List<MessageContent> contents = tempManager.loadSessionFile(List.of(message)).getFirst().getContents();
+
+        assertEquals(7, contents.size(), "正文 + 3 组（标签 + 媒体块），实际: " + contents);
+        assertEquals("看看这些", ((TextContent) contents.get(0)).getContent());
+
+        assertEquals("[图片: " + imageRef + "]", ((TextContent) contents.get(1)).getContent());
+        ImageContent image = assertInstanceOf(ImageContent.class, contents.get(2));
+        assertEquals("data:image/png;base64," + Base64.getEncoder().encodeToString(IMAGE_BYTES), image.getUrl());
+
+        assertEquals("[视频: " + videoRef + "]", ((TextContent) contents.get(3)).getContent());
+        VideoContent video = assertInstanceOf(VideoContent.class, contents.get(4));
+        assertEquals("data:video/mp4;base64," + Base64.getEncoder().encodeToString(VIDEO_BYTES), video.getUrl());
+
+        assertEquals("[音频: " + audioRef + "]", ((TextContent) contents.get(5)).getContent());
+        AudioContent audio = assertInstanceOf(AudioContent.class, contents.get(6));
+        assertEquals("data:audio/mpeg;base64," + Base64.getEncoder().encodeToString(AUDIO_BYTES), audio.getUrl());
+    }
+
+    @Test
+    void mediaRefIsInjectedOnlyOnceAcrossRepeatedLoadSessionFile(@TempDir Path dir) throws Exception {
+        SessionFileManager tempManager = managerAt(dir);
+        String imageRef = writeSessionMedia(dir, "img.png", IMAGE_BYTES);
+
+        ChatMessage message = new ChatMessage().user("看图");
+        message.getContents().add(new ImageContent(imageRef));
+
+        tempManager.loadSessionFile(List.of(message));
+        List<MessageContent> contents = tempManager.loadSessionFile(List.of(message)).getFirst().getContents();
+
+        // 第二轮时图片已是 data URI，直接透传，标签不会被再插一遍
+        assertEquals(1, countTag(contents, "[图片: "), "标签只应出现一次，实际: " + textContents(contents));
+        assertEquals(3, contents.size(), "正文 + 标签 + 媒体块，实际: " + contents);
+        assertEquals("[图片: " + imageRef + "]", textContents(contents).get(1));
+        assertTrue(assertInstanceOf(ImageContent.class, contents.get(2)).getUrl().startsWith("data:image/png;base64,"));
+    }
+
+    @Test
+    void toolMessageKeepsToolTextWithoutMediaRef(@TempDir Path dir) throws Exception {
+        SessionFileManager tempManager = managerAt(dir);
+        String imageRef = writeSessionMedia(dir, "shot.png", IMAGE_BYTES);
+        String toolResult = "{\"ok\":true,\"path\":\"shot.png\"}";
+
+        ChatMessage message = new ChatMessage()
+                .tool("call_1", toolResult, List.of(new ImageContent(imageRef)));
+
+        List<MessageContent> contents = tempManager.loadSessionFile(List.of(message)).getFirst().getContents();
+
+        assertEquals(2, contents.size(), "工具文本 + 媒体块，不应有标签，实际: " + contents);
+        assertEquals(toolResult, ((TextContent) contents.get(0)).getContent());
+        assertEquals(0, countTag(contents, "[图片: "), "tool 消息不注入引用标签，实际: " + textContents(contents));
+        assertTrue(assertInstanceOf(ImageContent.class, contents.get(1)).getUrl().startsWith("data:image/png;base64,"));
+    }
+
+    @Test
+    void missingMediaKeepsFailureNoticeWithoutMediaRef(@TempDir Path dir) throws Exception {
+        SessionFileManager tempManager = managerAt(dir);
+        String missingRef = SESSION_ID + ":gone.png";
+
+        ChatMessage message = new ChatMessage().user("这张图呢");
+        message.getContents().add(new ImageContent(missingRef));
+
+        List<MessageContent> contents = tempManager.loadSessionFile(List.of(message)).getFirst().getContents();
+
+        assertEquals(2, contents.size(), "正文 + 读取失败提示，实际: " + contents);
+        assertEquals(0, countTag(contents, "[图片: "), "读取失败时不注入引用标签，实际: " + textContents(contents));
+        assertTrue(textContents(contents).get(1).contains("读取失败"), "实际: " + textContents(contents));
+        assertTrue(textContents(contents).get(1).contains("gone.png"), "实际: " + textContents(contents));
     }
 }
