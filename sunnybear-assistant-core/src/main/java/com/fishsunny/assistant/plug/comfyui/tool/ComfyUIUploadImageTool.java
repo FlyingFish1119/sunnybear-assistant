@@ -19,7 +19,6 @@ import com.fishsunny.assistant.engine.tool.framework.annotation.ToolKitComponent
 import com.fishsunny.assistant.plug.comfyui.service.ComfyUIService;
 import lombok.Data;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
-import org.springframework.util.StringUtils;
 
 import java.util.List;
 import java.util.Map;
@@ -54,10 +53,7 @@ public class ComfyUIUploadImageTool implements ToolHandler {
                 .setDescription("""
                         把本机图片上传到 ComfyUI 的 input 目录，供图生图 / ControlNet / 局部重绘等工作流引用。\
                         images 支持一次传多张，元素为本机绝对路径或 sessionId:相对路径。\
-                        subdir 可选，指定 input 目录下的相对子目录（如 controlnet），省略则落在 input 根目录。\
-                        同名文件直接覆盖。返回 JSON 含 uploaded（已上传文件，每个条目带 imageRef）、\
-                        failed（失败原因）与 inputDir。要点：把 LoadImage 节点的 image 字段填成 imageRef 即可，\
-                        不要填 remotePath（那是卫星机绝对路径，ComfyUI 不认）。""")
+                        同名文件直接覆盖。返回 JSON 含 inputDir 与 uploaded 列表（每项带 fileName 和 remotePath）。""")
                 .setRequired(List.of("images"));
 
         register.setParameters(List.of(
@@ -65,11 +61,7 @@ public class ComfyUIUploadImageTool implements ToolHandler {
                         .setParameterName("images")
                         .setType("array")
                         .setDescription("要上传的图片路径列表，支持本机绝对路径或 sessionId:相对路径")
-                        .setItems(ToolRegister.Parameters.item("string", "图片路径")),
-                new ToolRegister.Parameters()
-                        .setParameterName("subdir")
-                        .setType("string")
-                        .setDescription("（可选）input 目录下的相对子目录，例如 controlnet、mask；省略则落在 input 根目录")
+                        .setItems(ToolRegister.Parameters.item("string", "图片路径"))
         ));
     }
 
@@ -86,14 +78,11 @@ public class ComfyUIUploadImageTool implements ToolHandler {
         if (args == null || args.getImages() == null || args.getImages().isEmpty()) {
             throw new ToolExecutor.ToolExecuteException("参数 images 不能为空");
         }
-        if (!StringUtils.hasText(args.getImages().get(0))) {
-            throw new ToolExecutor.ToolExecuteException("参数 images 第一个元素为空");
-        }
 
         ChatSession chatSession = (ChatSession) context.get("chatSession");
         String sessionId = chatSession == null ? null : chatSession.getId();
 
-        String result = comfyUIService.uploadImages(args.getImages(), args.getSubdir(), sessionId);
+        String result = comfyUIService.uploadImages(args.getImages(), sessionId);
         return new ToolExecutor.ToolExecuteResponse(NAME, result);
     }
 
@@ -111,6 +100,5 @@ public class ComfyUIUploadImageTool implements ToolHandler {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private static class Arguments {
         private List<String> images;
-        private String subdir;
     }
 }

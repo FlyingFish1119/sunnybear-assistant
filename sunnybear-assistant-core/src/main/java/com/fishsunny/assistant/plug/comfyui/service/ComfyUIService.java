@@ -25,7 +25,6 @@ import org.springframework.util.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -40,13 +39,20 @@ import java.util.Map;
  * stdout，卫星端原样回传。脚本正文走 WebSocket 文本帧，没有命令行长度限制与 shell 转义问题。
  * </p>
  * <p>
- * 三个操作：
+ * 四个操作：
  * <ul>
  *   <li>resources —— 扫 models 目录拿模型清单，/object_info 只取采样器与调度器；</li>
  *   <li>workflow —— 直接读工作流目录，list 给元信息、detail 给完整 JSON；</li>
+ *   <li>upload —— 把本机参考图经卫星上传通道推到 input 目录，供 LoadImage 等节点引用；</li>
  *   <li>generate —— POST /prompt → 轮询 /queue → GET /history/{id}，与老代理同一套流程。</li>
  * </ul>
  * 生成图由本类经卫星下载通道拉回会话文件，不再走 base64 回传。
+ * </p>
+ * <p>
+ * <b>卫星机路径一律按字符串拼。</b> input-dir / output-dir / workflow-dir / models-dir 都是
+ * 卫星机上的绝对路径（可能是 Windows 的 {@code D:\...}），而核心端可能跑在 Linux 上。
+ * 用 {@code java.nio.Path} 去解释它们会把 {@code D:\xxx} 当成相对名挂到本机工作目录，
+ * 拼出 {@code /opt/xxx/D:\yyy} 这种废路径——本机这一侧才用 Path，远端那一侧只用字符串。
  * </p>
  */
 @Slf4j
@@ -152,105 +158,49 @@ public class ComfyUIService {
     /**
      * 把本机图片经卫星上传通道推到 ComfyUI 的 input 目录，供 LoadImage / LoadImageMask 等节点引用。
      * <p>
-     * 不走 ComfyUI 的 {@code POST /upload/image}：文件本来就在本机，经桥接通道直传更省一层，
-     * 也没有 multipart 拼装。同名直接覆盖（卫星端落盘即 TRUNCATE_EXISTING），不做改名。
+     * input-dir 是卫星机上的绝对路径，原样拼字符串即可——绝不能用 java.nio.Path 解析，
+     * 否则核心端跑在 Linux 上时会把 {@code D:\xxx} 当相对路径挂到本机工作目录。
      * </p>
      *
-     * @param sources  本机图片路径列表，支持绝对路径与 {@code sessionId:相对路径}
-     * @param subdir   input 目录下的子目录（可空，空则落在 input 根目录）
+     * @param sources   本机图片路径列表，支持绝对路径与 {@code sessionId:相对路径}
      * @param sessionId 当前会话 ID，用于解析会话沙箱路径
-     * @return JSON：{uploaded:[{fileName,imageRef,remotePath,size}], failed:[{source,error}], inputDir}
-     *         <p>imageRef 是可直接填进 LoadImage 节点 image 字段的值（相对 input 目录，带子目录前缀）。</p>
+     * @return JSON：{inputDir, uploaded:[{fileName,remotePath,size}]}
      */
-    public String uploadImages(List<String> sources, String subdir, String sessionId)
+    public String uploadImages(List<String> sources, String sessionId)
             throws ToolExecutor.ToolExecuteException {
-        if (sources == null || sources.isEmpty()) {
-            throw new ToolExecutor.ToolExecuteException("参数 images 不能为空");
-        }
-        if (sessionId == null) {
-            throw new ToolExecutor.ToolExecuteException("ComfyUI 操作需要会话上下文");
-        }
-        if (!StringUtils.hasText(config.getDevice())) {
-            throw new ToolExecutor.ToolExecuteException("未配置 ComfyUI 卫星机（plug.comfyui.device）");
-        }
-
-        Path remoteDir = resolveInputDir(subdir);
-        Path inputBase = Paths.get(config.getInputDir().trim()).toAbsolutePath().normalize();
-        String relativePrefix = inputBase.relativize(remoteDir).toString().replace('\\', '/');
-
+        String inputDir = config.getInputDir().replace('\\', '/');
         List<Map<String, Object>> uploaded = new ArrayList<>();
-        List<Map<String, Object>> failed = new ArrayList<>();
 
         for (String source : sources) {
-            if (!StringUtils.hasText(source)) {
-                continue;
-            }
-            String trimmed = source.trim();
-            Path local;
             try {
-                local = sessionFileManager.resolveToolPath(trimmed, sessionId).path();
-            } catch (Exception e) {
-                failed.add(failure(trimmed, "路径解析失败: " + e.getMessage()));
-                continue;
-            }
-            if (!Files.isRegularFile(local)) {
-                failed.add(failure(trimmed, "本机文件不存在或不是普通文件: " + local));
-                continue;
-            }
+                Path local = sessionFileManager.resolveToolPath(source, sessionId).path();
+                String fileName = SessionFileManager.sanitizeFileName(local.getFileName().toString());
+                String remotePath = inputDir + "/" + fileName;
 
-            String fileName = SessionFileManager.sanitizeFileName(local.getFileName().toString());
-            String remotePath = remoteDir.resolve(fileName).toString();
-            try {
                 SatelliteBridgeService.UploadResult result =
                         bridgeService.upload(config.getDevice(), local, remotePath);
+
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("fileName", fileName);
-                item.put("imageRef", relativePrefix.isEmpty() ? fileName : relativePrefix + "/" + fileName);
                 item.put("remotePath", result.remotePath());
                 item.put("size", result.size());
                 uploaded.add(item);
                 log.info("参考图已上传到 ComfyUI input: {} -> {}", local, remotePath);
+            } catch (ToolExecutor.ToolExecuteException e) {
+                throw e;
             } catch (Exception e) {
-                failed.add(failure(trimmed, e.getMessage()));
+                throw new ToolExecutor.ToolExecuteException("上传 " + source + " 失败: " + e.getMessage());
             }
         }
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("inputDir", remoteDir.toString());
+        payload.put("inputDir", inputDir);
         payload.put("uploaded", uploaded);
-        payload.put("failed", failed);
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (Exception e) {
             throw new ToolExecutor.ToolExecuteException("组装上传结果失败: " + e.getMessage());
         }
-    }
-
-    /** 解析 input 目录下的目标子目录，挡掉绝对路径与 {@code ..} 回溯 */
-    private Path resolveInputDir(String subdir) throws ToolExecutor.ToolExecuteException {
-        if (!StringUtils.hasText(config.getInputDir())) {
-            throw new ToolExecutor.ToolExecuteException("未配置 ComfyUI input 目录（plug.comfyui.input-dir）");
-        }
-        Path base = Paths.get(config.getInputDir().trim()).toAbsolutePath().normalize();
-        if (!StringUtils.hasText(subdir)) {
-            return base;
-        }
-        String relative = subdir.trim().replace('\\', '/');
-        if (relative.startsWith("/") || relative.contains(":") || relative.contains("..")) {
-            throw new ToolExecutor.ToolExecuteException("参数 subdir 只能是 input 目录内的相对子目录: " + subdir);
-        }
-        Path target = base.resolve(relative).normalize();
-        if (!target.startsWith(base)) {
-            throw new ToolExecutor.ToolExecuteException("参数 subdir 越出 input 目录: " + subdir);
-        }
-        return target;
-    }
-
-    private static Map<String, Object> failure(String source, String error) {
-        Map<String, Object> item = new LinkedHashMap<>();
-        item.put("source", source);
-        item.put("error", error);
-        return item;
     }
 
     // ==================== 图片下载 ====================
@@ -272,12 +222,13 @@ public class ComfyUIService {
                 continue;
             }
             try {
-                Path remote = Paths.get(config.getOutputDir(), subfolder, filename);
+                // 远端路径按字符串拼：output-dir 是卫星机的路径，不能用本机 Path 语义解析
+                String remote = config.getOutputDir().replace('\\', '/') + "/" + subfolder + "/" + filename;
                 Path savePath = sessionFileManager.buildSessionDirPath(sessionId).resolve(filename);
                 if (savePath.getParent() != null) {
                     Files.createDirectories(savePath.getParent());
                 }
-                bridgeService.download(config.getDevice(), remote.toString(), savePath);
+                bridgeService.download(config.getDevice(), remote, savePath);
                 // 真实引用（{会话ID}:{文件名}）：/file/proxy 与 readSessionFile 都按它解析，
                 // 不能用 buildSessionMarker 的字面量前缀，否则前端会去 session/sessionId/ 下找文件
                 files.add(sessionFileManager.buildRef(sessionId, filename));

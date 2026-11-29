@@ -230,8 +230,7 @@ public class ComfyUISubAgentTool implements SubAgentComponent, MultimodalResultA
                 2. 如果用户指定了工作流名称，先调用 comfyui_workflow（action=detail）加载该工作流 JSON；
                    如果不确定有哪些工作流，先调用 comfyui_workflow（action=list）查看可用列表。
                 3. 需要参考图时，先调用 comfyui_upload_image 上传（images 支持 sessionId:相对路径），
-                   拿到返回里每个条目的 imageRef，填进 LoadImage 节点的 image 字段（不要填 remotePath）；
-                   不需要参考图时跳过这一步。
+                   拿到返回的 fileName 填进 LoadImage 节点的 image 字段；不需要参考图时跳过这一步。
                 4. 根据用户需求调整/构建 workflow JSON；
                    模型名必须来自 comfyui_resources 的返回结果。
                 5. 调用 comfyui_generate 提交执行。
