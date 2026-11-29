@@ -32,6 +32,7 @@ public class CommandDispatcher {
         return switch (cmd.method) {
             case "exec" -> toJson(engine.exec(p));
             case "download" -> toJson(downloadEngine.prepare(p));
+            case "upload" -> toJson(downloadEngine.prepareUpload(p));
             case "cancel_task" -> {
                 if (p.taskId == null || p.taskId.isEmpty())
                     yield error("参数 taskId 不能为空");
@@ -40,8 +41,27 @@ public class CommandDispatcher {
                 boolean killedByDownload = downloadEngine.cancel(p.taskId);
                 yield toJson(Map.of("killed", killedByExec || killedByDownload));
             }
-            default -> error("不支持的命令: " + cmd.method + "。支持: exec, download, cancel_task");
+            default -> error("不支持的命令: " + cmd.method + "。支持: exec, download, upload, cancel_task");
         };
+    }
+
+    /**
+     * 处理服务端下发的单向事件帧（在 WebSocket 接收线程串行调用，保证分块落盘严格保序）。
+     */
+    public void handleEvent(CommandRequest cmd) {
+        if (cmd.type == null) {
+            return;
+        }
+        switch (cmd.type) {
+            case "file_chunk" -> downloadEngine.handleFileChunk(cmd.taskId, cmd.chunk);
+            case "file_done" -> downloadEngine.handleFileDone(cmd.taskId, cmd.size);
+            case "file_error" -> downloadEngine.handleFileError(cmd.taskId, cmd.error);
+        }
+    }
+
+    /** 连接断开时清理未完成的文件传输与半成品 */
+    public void onDisconnected() {
+        downloadEngine.onDisconnected();
     }
 
     /**

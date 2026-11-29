@@ -2,10 +2,10 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.fishsunny</groupId>
-  <artifactId>comfyui-agent</artifactId>
-  <name>ComfyUI Agent</name>
+  <artifactId>satellite</artifactId>
+  <name>Satellite</name>
   <version>1.0</version>
-  <description>本地代理 JAR，桥接 SunnyBear Server 与本地 ComfyUI 实例</description>
+  <description>卫星执行器 JAR，为 SunnyBear Server 提供远程命令与脚本执行能力</description>
   <build>
     <plugins>
       <plugin>
@@ -20,7 +20,7 @@
             <configuration>
               <transformers>
                 <transformer>
-                  <mainClass>com.fishsunny.comfyui.App</mainClass>
+                  <mainClass>com.fishsunny.satellite.App</mainClass>
                 </transformer>
               </transformers>
             </configuration>
@@ -29,9 +29,17 @@
       </plugin>
     </plugins>
   </build>
+  <dependencies>
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <version>1.18.30</version>
+      <scope>provided</scope>
+    </dependency>
+  </dependencies>
   <properties>
-    <maven.compiler.target>17</maven.compiler.target>
-    <maven.compiler.source>17</maven.compiler.source>
+    <maven.compiler.target>21</maven.compiler.target>
+    <maven.compiler.source>21</maven.compiler.source>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
 </project>

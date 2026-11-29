@@ -15,11 +15,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.Base64;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /*
  * @Usage 文件回传引擎：把本机文件按块读出来，经 WebSocket 推给服务端。
@@ -60,8 +62,11 @@ public class DownloadEngine {
     /** 事件通道，App 里 wsClient 构造完成后经 {@link #attach} 注入 */
     private volatile WebSocketClient wsClient;
 
-    /** taskId → 回传任务 */
+    /** taskId → 回传任务（download：卫星机 → 服务端） */
     private final Map<String, Task> tasks = new ConcurrentHashMap<>();
+
+    /** taskId → 接收落盘任务（upload：服务端 → 卫星机） */
+    private final Map<String, UploadSink> uploads = new ConcurrentHashMap<>();
 
     /** 回传线程池：每个下载任务一条线程，读盘与发包都在这里串行完成，保证帧序 */
     private final ExecutorService senders = Executors.newCachedThreadPool(r -> {
@@ -123,21 +128,129 @@ public class DownloadEngine {
     }
 
     /**
-     * 终止指定回传任务。
+     * 终止指定文件传输任务（回传或接收）。
      *
-     * @return true 表示任务存在且已打上取消标记；false 表示任务不存在（可能已传完）
+     * @return true 表示任务存在且已终止；false 表示任务不存在（可能已传完）
      */
     public boolean cancel(String taskId) {
         if (taskId == null || taskId.isEmpty()) {
             return false;
         }
         Task task = tasks.get(taskId);
-        if (task == null) {
-            return false;
+        if (task != null) {
+            task.cancelled = true;
+            log.info("文件回传任务已被服务端取消: taskId={}", taskId);
+            return true;
         }
-        task.cancelled = true;
-        log.info("文件回传任务已被服务端取消: taskId={}", taskId);
-        return true;
+        UploadSink sink = uploads.remove(taskId);
+        if (sink != null) {
+            sink.finish(true);
+            send(CommandResponse.fileError(deviceId, taskId, "文件上传已被服务端取消"));
+            log.info("文件接收任务已被服务端取消: taskId={}", taskId);
+            return true;
+        }
+        return false;
+    }
+
+    // ==================== 接收落盘（upload：服务端 → 卫星机） ====================
+
+    /**
+     * 校验远端目标路径、创建父目录并打开落盘通道，登记接收任务。
+     * <p>
+     * 在回执帧发出前就打开文件并放进 {@link #uploads}，服务端收到回执后才开始发 file_chunk，
+     * 因此接收线程按 taskId 必然命中，零竞态。
+     * </p>
+     */
+    public Map<String, Object> prepareUpload(CommandRequest.Params p) throws IOException {
+        String taskId = p.taskId;
+        if (taskId == null || taskId.isEmpty()) {
+            throw new IOException("参数 taskId 不能为空");
+        }
+        if (p.remotePath == null || p.remotePath.isEmpty()) {
+            throw new IOException("参数 remotePath 不能为空");
+        }
+        Path file = Paths.get(p.remotePath).toAbsolutePath().normalize();
+        Path parent = file.getParent();
+        if (parent != null && !Files.exists(parent)) {
+            Files.createDirectories(parent);
+        }
+        long expectedSize = p.totalSize != null ? p.totalSize : -1L;
+        FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+
+        uploads.put(taskId, new UploadSink(taskId, file, channel, expectedSize));
+        log.info("文件接收任务已登记: taskId={}, file={}, expectedSize={}B", taskId, file, expectedSize);
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("taskId", taskId);
+        meta.put("fileName", file.getFileName().toString());
+        meta.put("totalSize", expectedSize);
+        return meta;
+    }
+
+    /** file_chunk 事件（在 WebSocket 接收线程串行处理）：解码并顺序写入目标文件 */
+    public void handleFileChunk(String taskId, String base64Chunk) {
+        UploadSink sink = taskId == null ? null : uploads.get(taskId);
+        if (sink == null || base64Chunk == null || base64Chunk.isEmpty()) {
+            return;
+        }
+        try {
+            sink.write(Base64.getDecoder().decode(base64Chunk));
+        } catch (Exception e) {
+            log.warn("文件分块写入失败: taskId={}, error={}", taskId, e.getMessage());
+            uploads.remove(taskId, sink);
+            sink.finish(true);
+            send(CommandResponse.fileError(deviceId, taskId, "写入卫星机文件失败: " + e.getMessage()));
+        }
+    }
+
+    /** file_done 事件（在 WebSocket 接收线程串行处理）：刷盘、核对字节数，回发 file_done 或 file_error */
+    public void handleFileDone(String taskId, Long reportedSize) {
+        UploadSink sink = taskId == null ? null : uploads.remove(taskId);
+        if (sink == null) {
+            return;
+        }
+        long size = reportedSize != null ? reportedSize : sink.received;
+        try {
+            sink.channel.force(false);
+        } catch (IOException ignored) {
+        }
+        if ((sink.expectedSize >= 0 && sink.received != sink.expectedSize) || sink.received != size) {
+            sink.finish(true);
+            send(CommandResponse.fileError(deviceId, taskId,
+                    "文件大小不一致：登记 " + sink.expectedSize + " 字节，实际落盘 " + sink.received + " 字节"));
+            return;
+        }
+        sink.finish(false);
+        send(CommandResponse.fileDone(deviceId, taskId, sink.received));
+        log.info("文件接收完成: taskId={}, file={}, size={}B", taskId, sink.file, sink.received);
+    }
+
+    /** file_error 事件（服务端读取或发送异常）：关闭通道并删除卫星机半成品文件 */
+    public void handleFileError(String taskId, String error) {
+        UploadSink sink = taskId == null ? null : uploads.remove(taskId);
+        if (sink == null) {
+            return;
+        }
+        sink.finish(true);
+        log.warn("文件接收中止（服务端通知失败），已清理半成品: taskId={}, error={}", taskId, error);
+    }
+
+    /** 连接断开时清理所有未完成的传输任务，删除未传完的上传半成品文件 */
+    public void onDisconnected() {
+        for (Task task : tasks.values()) {
+            task.cancelled = true;
+        }
+        int cleanedUploads = 0;
+        for (Iterator<Map.Entry<String, UploadSink>> it = uploads.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, UploadSink> entry = it.next();
+            it.remove();
+            entry.getValue().finish(true);
+            cleanedUploads++;
+        }
+        if (cleanedUploads > 0) {
+            log.info("连接断开，已清理未传完的接收文件 {} 个", cleanedUploads);
+        }
     }
 
     // ==================== 回传 ====================
@@ -234,6 +347,48 @@ public class DownloadEngine {
             this.file = file;
             this.totalSize = totalSize;
             this.chunkSize = chunkSize;
+        }
+    }
+
+    /** 一个正在接收落盘的文件（写入与关闭只在 WebSocket 接收线程串行发生） */
+    private static final class UploadSink {
+
+        private final String taskId;
+        private final Path file;
+        private final FileChannel channel;
+        private final long expectedSize;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private long received;
+
+        private UploadSink(String taskId, Path file, FileChannel channel, long expectedSize) {
+            this.taskId = taskId;
+            this.file = file;
+            this.channel = channel;
+            this.expectedSize = expectedSize;
+        }
+
+        private void write(byte[] bytes) throws IOException {
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+            received += bytes.length;
+        }
+
+        private void finish(boolean deleteFile) {
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                channel.close();
+            } catch (IOException ignored) {
+            }
+            if (deleteFile) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 }

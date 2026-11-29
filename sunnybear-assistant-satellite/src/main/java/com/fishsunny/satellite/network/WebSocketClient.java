@@ -90,6 +90,7 @@ public class WebSocketClient {
     public void disconnect() {
         shouldReconnect = false;
         connected = false;
+        dispatcher.onDisconnected();
         if (webSocket != null) {
             webSocket.close(1000, "用户断开");
             webSocket = null;
@@ -131,6 +132,11 @@ public class WebSocketClient {
                 log.debug("收到命令: {}", brief(text));
                 try {
                     CommandRequest cmd = objectMapper.readValue(text, CommandRequest.class);
+                    if (cmd.type != null) {
+                        // 事件帧（file_chunk / file_done / file_error）在接收线程同步串行处理，保证写盘顺序
+                        dispatcher.handleEvent(cmd);
+                        return;
+                    }
                     if (cmd.id != null && cmd.method != null) {
                         String commandId = cmd.id;
                         commandExecutor.submit(() -> {
@@ -169,6 +175,7 @@ public class WebSocketClient {
             public void onClosed(WebSocket ws, int code, String reason) {
                 log.info("WebSocket 已关闭: {} {}", code, reason);
                 connected = false;
+                dispatcher.onDisconnected();
                 scheduleReconnect();
             }
 
@@ -176,6 +183,7 @@ public class WebSocketClient {
             public void onFailure(WebSocket ws, Throwable t, Response response) {
                 log.error("WebSocket 连接失败: {}", t.getMessage());
                 connected = false;
+                dispatcher.onDisconnected();
                 scheduleReconnect();
             }
         });

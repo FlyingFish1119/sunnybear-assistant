@@ -50,7 +50,7 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>注册：{"type":"register","deviceId":"...","deviceName":"..."}，按 deviceId 存连接，
  *       同 deviceId 重连顶替旧连接并关闭旧 session；</li>
- *   <li>命令（RPC）：{"id":"uuid","method":"exec|cancel_task","params":{...}} → 阻塞等待
+ *   <li>命令（RPC）：{"id":"uuid","method":"exec|download|upload|cancel_task","params":{...}} → 阻塞等待
  *       {"id","result"} / {"id","error"} 回执；</li>
  *   <li>事件（都在 WebSocket 接收线程串行处理，帧到达顺序即处理顺序，零竞态零乱序）：
  *       <ul>
@@ -60,9 +60,9 @@ import java.util.stream.Collectors;
  *             向日志文件追加结束标记后摘登记并回投总线。</li>
  *         <li>{"type":"file_chunk","deviceId","taskId","chunk"}——文件回传的数据帧（base64），
  *             解码后顺序写入该下载任务的本机文件；</li>
- *         <li>{"type":"file_done","deviceId","taskId","size"}——文件回传完成，核对字节数后收尾；</li>
- *         <li>{"type":"file_error","deviceId","taskId","error"}——文件回传失败（含被取消），
- *             删除本机半成品并唤醒等待方。</li>
+ *         <li>{"type":"file_done","deviceId","taskId","size"}——文件传输完成（下载核对字节数收尾，或上传落盘完成确认）；</li>
+ *         <li>{"type":"file_error","deviceId","taskId","error"}——文件传输失败（含被取消），
+ *             下载删除本机半成品、上传唤醒报错。</li>
  *       </ul>
  *       卫星端保证 exec 回执帧先于同一任务的任何 task_log / task_done 帧发出，因此回执帧
  *       在本线程完成日志文件初始化与登记之后，随后到达的增量与收尾帧按 peek(taskId) 顺序
@@ -81,6 +81,9 @@ public class SatelliteBridgeService extends TextWebSocketHandler implements Brid
     /** doSend 的超时语义：0 表示不限时（文件传输用，只在断线或出错时失败） */
     private static final int NO_TIMEOUT = 0;
 
+    /** 上传文件的单帧分块字节数（256KB，base64 后约 350KB） */
+    private static final int UPLOAD_CHUNK_SIZE = 256 * 1024;
+
     private final ObjectMapper objectMapper;
     private final CommandTaskRegistry commandTaskRegistry;
     private final BackgroundToolResponseBus backgroundToolResponseBus;
@@ -94,6 +97,9 @@ public class SatelliteBridgeService extends TextWebSocketHandler implements Brid
 
     /** taskId → 正在接收的本机文件落盘任务（文件传输不走后台登记，收完即摘） */
     private final Map<String, DownloadSink> downloads = new ConcurrentHashMap<>();
+
+    /** taskId → 正在推送到卫星机的文件上传任务 */
+    private final Map<String, UploadTrack> uploads = new ConcurrentHashMap<>();
 
     /** 命令超时（秒），默认 1800（30 分钟），可在 application.yml 中配置 */
     @Value("${plug.satellite.bridge.command-timeout-s:1800}")
@@ -339,6 +345,138 @@ public class SatelliteBridgeService extends TextWebSocketHandler implements Brid
         sink.finish(error);
     }
 
+    // ==================== 文件上传 ====================
+
+    /**
+     * 把本机单个文件经桥接通道推送到卫星机保存，阻塞到卫星机落盘确认完成。
+     * <p>
+     * 流程与 {@link #download} 对称：先发 upload 命令让卫星机创建父目录并打开落盘通道，
+     * 收到就绪回执后按 256KB 分块发送 file_chunk，最后发 file_done 并等待卫星机刷盘核对后的
+     * file_done / file_error 回传信号。中途出错或断线时卫星机自动删除半成品文件。
+     * </p>
+     *
+     * @param deviceId   目标卫星机
+     * @param sourcePath 本机源文件（须为已存在的普通文件）
+     * @param remotePath 卫星机上的目标绝对路径
+     */
+    public UploadResult upload(String deviceId, Path sourcePath, String remotePath)
+            throws ToolExecutor.ToolExecuteException {
+        Connection connection = devices.get(deviceId);
+        if (connection == null || !connection.session().isOpen()) {
+            throw new ToolExecutor.ToolExecuteException(
+                    "卫星机 [" + deviceId + "] 不在线。当前在线设备: " + onlineDevices());
+        }
+        if (!Files.isRegularFile(sourcePath)) {
+            throw new ToolExecutor.ToolExecuteException("本机文件不存在或不是普通文件: " + sourcePath);
+        }
+        long totalSize;
+        try {
+            totalSize = Files.size(sourcePath);
+        } catch (IOException e) {
+            throw new ToolExecutor.ToolExecuteException("无法读取本机文件大小: " + e.getMessage());
+        }
+
+        String taskId = newTaskId();
+        UploadTrack track = new UploadTrack(taskId, connection);
+        uploads.put(taskId, track);
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("taskId", taskId);
+        params.put("remotePath", remotePath);
+        params.put("totalSize", totalSize);
+
+        long startNanos = System.nanoTime();
+        String fileName;
+        try {
+            String paramsJson = objectMapper.writeValueAsString(params);
+            String resultJson = doSend(connection, "upload", paramsJson, NO_TIMEOUT, null);
+
+            JsonNode meta = objectMapper.readTree(resultJson);
+            if (meta == null || meta.isNull()) {
+                throw new ToolExecutor.ToolExecuteException("卫星机回执为空");
+            }
+            if (meta.hasNonNull("error")) {
+                throw new ToolExecutor.ToolExecuteException("卫星机拒绝接收: " + meta.get("error").asText());
+            }
+            fileName = meta.path("fileName").asText(sourcePath.getFileName().toString());
+
+            long sent = 0;
+            try (FileChannel channel = FileChannel.open(sourcePath, StandardOpenOption.READ)) {
+                ByteBuffer buffer = ByteBuffer.allocate(UPLOAD_CHUNK_SIZE);
+                while (!track.done.isDone()) {
+                    buffer.clear();
+                    int read = channel.read(buffer);
+                    if (read < 0) {
+                        break;
+                    }
+                    if (read == 0) {
+                        continue;
+                    }
+                    byte[] data = new byte[read];
+                    buffer.flip();
+                    buffer.get(data);
+                    sendFrame(connection, Map.of(
+                            "type", "file_chunk",
+                            "taskId", taskId,
+                            "chunk", Base64.getEncoder().encodeToString(data)
+                    ));
+                    sent += read;
+                }
+            } catch (Exception e) {
+                sendFrameQuietly(connection, Map.of(
+                        "type", "file_error",
+                        "taskId", taskId,
+                        "error", "本机读取或发送失败: " + e.getMessage()
+                ));
+                throw new ToolExecutor.ToolExecuteException("读取或发送本机文件失败: " + e.getMessage());
+            }
+
+            if (!track.done.isDone()) {
+                if (sent != totalSize) {
+                    String errMsg = "本机文件在传输过程中发生变化（登记时 " + totalSize + " 字节，实际读出 " + sent + " 字节）";
+                    sendFrameQuietly(connection, Map.of("type", "file_error", "taskId", taskId, "error", errMsg));
+                    throw new ToolExecutor.ToolExecuteException(errMsg);
+                }
+                sendFrame(connection, Map.of("type", "file_done", "taskId", taskId, "size", sent));
+            }
+
+            // 等待卫星机刷盘核对后回传 file_done / file_error
+            track.done.get();
+        } catch (ToolExecutor.ToolExecuteException e) {
+            throw e;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            throw new ToolExecutor.ToolExecuteException("文件上传失败: " + cause.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            sendFrameQuietly(connection, Map.of("type", "file_error", "taskId", taskId, "error", "服务端传输被中断"));
+            throw new ToolExecutor.ToolExecuteException("文件上传被中断");
+        } catch (Exception e) {
+            throw new ToolExecutor.ToolExecuteException("文件上传失败: " + e.getMessage());
+        } finally {
+            uploads.remove(taskId, track);
+        }
+
+        long costMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        return new UploadResult(deviceId, sourcePath, remotePath, fileName, totalSize, costMs);
+    }
+
+    private void sendFrame(Connection connection, Map<String, Object> frame) throws IOException {
+        String json = objectMapper.writeValueAsString(frame);
+        synchronized (connection.session()) {
+            connection.session().sendMessage(new TextMessage(json));
+        }
+    }
+
+    private void sendFrameQuietly(Connection connection, Map<String, Object> frame) {
+        try {
+            if (connection.session().isOpen()) {
+                sendFrame(connection, frame);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     /** file_chunk 事件：一块 base64 数据，解码后顺序写入本机文件（接收线程单线程写，天然有序） */
     private void handleFileChunk(Map<String, Object> msg) {
         String taskId = (String) msg.get("taskId");
@@ -358,37 +496,53 @@ public class SatelliteBridgeService extends TextWebSocketHandler implements Brid
         }
     }
 
-    /** file_done 事件：核对字节数后收尾，唤醒等待中的工具线程 */
+    /** file_done 事件：下载任务核对字节数收尾，或上传任务收到卫星机落盘完成确认 */
     private void handleFileDone(Map<String, Object> msg) {
         String taskId = (String) msg.get("taskId");
-        DownloadSink sink = taskId == null ? null : downloads.get(taskId);
-        if (sink == null) {
+        if (taskId == null) {
             return;
         }
-        long size = msg.get("size") instanceof Number n ? n.longValue() : sink.received;
-        try {
-            sink.channel.force(false);
-        } catch (IOException ignored) {
-        }
-        if (sink.expectedSize >= 0 && size != sink.expectedSize) {
-            finishDownload(sink, new ToolExecutor.ToolExecuteException(
-                    "文件大小不一致：登记 " + sink.expectedSize + " 字节，实际收到 " + size + " 字节"));
+        DownloadSink sink = downloads.get(taskId);
+        if (sink != null) {
+            long size = msg.get("size") instanceof Number n ? n.longValue() : sink.received;
+            try {
+                sink.channel.force(false);
+            } catch (IOException ignored) {
+            }
+            if (sink.expectedSize >= 0 && size != sink.expectedSize) {
+                finishDownload(sink, new ToolExecutor.ToolExecuteException(
+                        "文件大小不一致：登记 " + sink.expectedSize + " 字节，实际收到 " + size + " 字节"));
+                return;
+            }
+            finishDownload(sink, null);
+            log.info("卫星机文件接收完成: deviceId={}, taskId={}, size={}B", msg.get("deviceId"), taskId, size);
             return;
         }
-        finishDownload(sink, null);
-        log.info("卫星机文件接收完成: deviceId={}, taskId={}, size={}B", msg.get("deviceId"), taskId, size);
+        UploadTrack track = uploads.remove(taskId);
+        if (track != null) {
+            track.done.complete(null);
+            log.info("卫星机文件上传完成: deviceId={}, taskId={}, size={}B", msg.get("deviceId"), taskId, msg.get("size"));
+        }
     }
 
-    /** file_error 事件：卫星机回报失败（含被取消），删掉本机半成品并唤醒等待方 */
+    /** file_error 事件：卫星机回报失败（含被取消），下载删本机半成品、上传直接唤醒报错 */
     private void handleFileError(Map<String, Object> msg) {
         String taskId = (String) msg.get("taskId");
-        DownloadSink sink = taskId == null ? null : downloads.get(taskId);
-        if (sink == null) {
+        if (taskId == null) {
             return;
         }
         String error = (String) msg.get("error");
-        finishDownload(sink, new ToolExecutor.ToolExecuteException(
-                error != null ? error : "卫星机回报文件传输失败"));
+        DownloadSink sink = downloads.get(taskId);
+        if (sink != null) {
+            finishDownload(sink, new ToolExecutor.ToolExecuteException(
+                    error != null ? error : "卫星机回报文件传输失败"));
+            return;
+        }
+        UploadTrack track = uploads.remove(taskId);
+        if (track != null) {
+            track.done.completeExceptionally(new ToolExecutor.ToolExecuteException(
+                    error != null ? error : "卫星机回报文件接收失败"));
+        }
     }
 
     // ==================== cancel_task 下发（BridgeTaskChannel） ====================
@@ -669,8 +823,19 @@ public class SatelliteBridgeService extends TextWebSocketHandler implements Brid
                 failedDownloads++;
             }
         }
-        log.info("卫星机已断开: deviceId={}, 在途命令失败 {} 条, 未传完文件 {} 个, status={}",
-                deviceId, failed, failedDownloads, status);
+        int failedUploads = 0;
+        for (Iterator<Map.Entry<String, UploadTrack>> it = uploads.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, UploadTrack> entry = it.next();
+            if (entry.getValue().connection.session() == session) {
+                it.remove();
+                entry.getValue().done.completeExceptionally(new ToolExecutor.ToolExecuteException(
+                        (deviceId != null ? "卫星机 [" + deviceId + "] 连接已断开" : "卫星机连接已断开")
+                                + "，文件传输未完成"));
+                failedUploads++;
+            }
+        }
+        log.info("卫星机已断开: deviceId={}, 在途命令失败 {} 条, 未传完下载 {} 个, 未传完上传 {} 个, status={}",
+                deviceId, failed, failedDownloads, failedUploads, status);
     }
 
     @Override
@@ -689,6 +854,23 @@ public class SatelliteBridgeService extends TextWebSocketHandler implements Brid
     /** 一次文件下载的结果 */
     public record DownloadResult(String deviceId, String remotePath, String fileName,
                                  Path savePath, long size, long costMs) {
+    }
+
+    /** 一次文件上传的结果 */
+    public record UploadResult(String deviceId, Path sourcePath, String remotePath,
+                               String fileName, long size, long costMs) {
+    }
+
+    /** 一个正在推送给卫星机的上传任务跟踪器 */
+    private static final class UploadTrack {
+        private final String taskId;
+        private final Connection connection;
+        private final CompletableFuture<Void> done = new CompletableFuture<>();
+
+        private UploadTrack(String taskId, Connection connection) {
+            this.taskId = taskId;
+            this.connection = connection;
+        }
     }
 
     /**
