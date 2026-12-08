@@ -140,14 +140,14 @@ public class SatelliteFileTool implements ToolHandler {
                 .setName(NAME)
                 .setDescription("在卫星机（远程设备）与本机之间双向传输单个文件。"
                         + "direction 填 download（卫星机→本机）或 upload（本机→卫星机），"
-                        + "device 填卫星机 deviceId（如 FlyingFish），"
+                        + "device 填卫星机 deviceId，"
                         + "remotePath 为卫星机上的文件绝对路径（含文件名），"
                         + "path 为本机文件路径（必填，含文件名，支持绝对路径或 sessionId:相对路径）。"
                         + "传输完成前会一直等待，不设超时。")
                 .setRequired(List.of("direction", "device", "remotePath", "path"))
                 .setParameters(List.of(
                         new ToolRegister.Parameters("direction", "string", "传输方向（必填）：download（从卫星机拉回本机）或 upload（从本机推到卫星机）"),
-                        new ToolRegister.Parameters("device", "string", "目标卫星机 deviceId，例如 FlyingFish"),
+                        new ToolRegister.Parameters("device", "string", "目标卫星机 deviceId"),
                         new ToolRegister.Parameters("remotePath", "string", "卫星机上的文件绝对路径（含文件名），例如 D:\\models\\test.safetensors"),
                         new ToolRegister.Parameters("path", "string", "本机文件路径（必填，含文件名），绝对路径或 sessionId:相对路径，例如 E:\\downloads\\test.safetensors")
                 ));
