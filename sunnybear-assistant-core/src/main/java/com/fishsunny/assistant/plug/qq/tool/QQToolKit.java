@@ -30,7 +30,7 @@ public class QQToolKit extends ToolKit {
 
     @Override
     public String description() {
-        return "主动通过 QQ 发送消息，用于提醒、通知与定时任务的结果上报";
+        return "主动通过 QQ 或 QQ 邮箱发送消息与邮件，用于提醒、通知与定时任务的结果上报";
     }
 
     @Override

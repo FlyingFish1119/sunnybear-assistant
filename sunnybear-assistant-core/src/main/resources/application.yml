@@ -90,6 +90,15 @@ plug:
       api-url: http://127.0.0.1:3000
       replay-ids:
         - 978993313
+    mail:
+      host: smtp.qq.com
+      port: 465
+      ssl: true
+      from: ${QQ_MAIL_FROM:}
+      sender-name: SunnyBear-Assistant
+      auth-code: ${QQ_MAIL_AUTH_CODE:}
+      whitelist:
+        - example@example.com
   android:
     tool:
       enable: true

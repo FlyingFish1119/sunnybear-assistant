@@ -717,7 +717,7 @@ public class SatelliteBridgeService extends TextWebSocketHandler implements Brid
         }
         try {
             Path logFile = sessionFileManager.resolveSessionFilePath(task.getSessionId(), task.getLogPath());
-            Files.write(logFile, chunk.getBytes(StandardCharsets.UTF_8),
+            Files.writeString(logFile, chunk,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException e) {
             log.warn("task_log 追加写入失败: taskId={}, error={}", taskId, e.getMessage());

@@ -57,6 +57,12 @@
             <artifactId>spring-boot-starter-websocket</artifactId>
         </dependency>
 
+        <!-- Mail (SMTP) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
+        </dependency>
+
         <!-- 本地交互式终端：为 Web 终端提供真正的 PTY（Windows ConPTY / Unix pty） -->
         <dependency>
             <groupId>org.jetbrains.pty4j</groupId>
