@@ -123,6 +123,21 @@ engine:
       threshold: 0.15
     extension:
       dir: tool-extension/
+    view:
+      image-gen:
+        enable: true
+        timeout-seconds: 180
+        # 闭源图像生成服务商配置：key 为组件名（如 gemini / openai）
+        # api-key 和 model 为必填（缺任一项则不启用该服务商）；base-url 选填（留空走官方默认地址）
+        providers:
+          gemini:
+            api-key: ${GEMINI_API_KEY:}
+            model: gemini-2.5-flash-image
+            # base-url: https://generativelanguage.googleapis.com/v1beta/models
+          openai:
+            api-key: ${OPENAI_API_KEY:}
+            model: gpt-image-1
+            # base-url: https://api.openai.com/v1
   chat:
     idle-timeout-s: 45
     connection-timeout-s: 30

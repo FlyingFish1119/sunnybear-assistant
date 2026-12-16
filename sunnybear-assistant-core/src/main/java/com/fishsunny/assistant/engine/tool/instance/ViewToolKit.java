@@ -30,6 +30,6 @@ public class ViewToolKit extends ToolKit {
 
     @Override
     public String description() {
-        return "图片/视频内容识别与屏幕截图";
+        return "图片/视频内容识别、屏幕截图与闭源图像生成/编辑";
     }
 }
