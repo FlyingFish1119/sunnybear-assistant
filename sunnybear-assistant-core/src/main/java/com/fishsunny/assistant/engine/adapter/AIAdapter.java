@@ -190,14 +190,15 @@ public abstract class AIAdapter {
      * 以及顶层数组 / 纯字符串。除 id 外其余原始字段原样收进 details，不做字段映射。
      */
     protected List<ModelInfo> extractModels(String body) throws JsonProcessingException {
-        JsonNode array = objectMapper.readTree(body);
-        if (!array.isArray()) {
-            array = array.path("data");
-        }
-        if (!array.isArray()) {
-            array = array.path("models");
-        }
-        if (!array.isArray()) {
+        JsonNode root = objectMapper.readTree(body);
+        JsonNode array;
+        if (root.isArray()) {
+            array = root;
+        } else if (root.path("data").isArray()) {
+            array = root.path("data");
+        } else if (root.path("models").isArray()) {
+            array = root.path("models");
+        } else {
             return List.of();
         }
         List<ModelInfo> models = new ArrayList<>();
