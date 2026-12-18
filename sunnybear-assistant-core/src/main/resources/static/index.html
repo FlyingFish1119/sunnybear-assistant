@@ -242,6 +242,8 @@
     <!-- 核心默认刷新按钮（footer 槽 key 'refresh'，必须先于 chat-sidebar.js） -->
     <script src="components/chat-sidebar/refresh-button/refresh-button.js"></script>
     <script src="components/chat-sidebar/chat-sidebar.js"></script>
+    <!-- 临时对话切换栏（header 槽 key 'temp-mode'，须在 chat-sidebar.js 之后自注册） -->
+    <script src="components/chat-sidebar/temp-mode-bar/temp-mode-bar.js"></script>
     <!-- 左侧导航轨（竖栏按钮条） -->
     <script src="components/nav-rail/nav-rail.js"></script>
     <!-- Word 文档（.docx）预览：mammoth 在浏览器端把 OOXML 转成 HTML，必须先于 sf-viewer.js 加载 -->
@@ -320,6 +322,7 @@
     <!-- 项目面板（单层抽屉） -->
     <link rel="stylesheet" href="components/nav-rail/project-panel/project-panel.css"/>
     <link rel="stylesheet" href="components/chat-sidebar/chat-sidebar.css"/>
+    <link rel="stylesheet" href="components/chat-sidebar/temp-mode-bar/temp-mode-bar.css"/>
     <link rel="stylesheet" href="components/message-area/message-area.css"/>
     <link rel="stylesheet" href="components/message-area/message-area-hero/message-area-hero.css"/>
     <link rel="stylesheet" href="components/message-area/message-area-compress/message-area-compress.css"/>

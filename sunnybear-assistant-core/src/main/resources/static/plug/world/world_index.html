@@ -284,8 +284,7 @@
     // 顶栏：世界页顶栏只有会话名 + 连接状态
     TopbarPlugins.removeSlot('topbar-left', 'model');
     TopbarPlugins.removeSlot('topbar-left', 'ctx-gauge');
-    // 侧边栏：无定时器概念；右键菜单只留删除 / 导出；设置按钮跳世界专属页
-    ChatSidebarPlugins.hideBuiltin('list-mode-toggle');
+    // 侧边栏：右键菜单只留删除 / 导出；设置按钮跳世界专属页
     ChatSidebarPlugins.hideBuiltin('menu-pro');
     ChatSidebarPlugins.hideBuiltin('menu-unreviewed');
     ChatSidebarPlugins.hideBuiltin('menu-knowledge');

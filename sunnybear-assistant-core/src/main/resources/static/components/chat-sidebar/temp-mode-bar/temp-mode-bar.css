@@ -1,0 +1,78 @@
+/* ============================================
+   Temp Mode Bar — 侧边栏临时对话切换栏（sidebar-header 槽组件）
+   ============================================ */
+
+.sidebar-temp-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: -4px 14px 0;
+}
+
+.sidebar-temp-toggle,
+.sidebar-temp-clear {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 10px;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: rgba(0, 0, 0, 0.78);
+    background: rgba(255, 255, 255, 0.28);
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.sidebar-temp-toggle {
+    flex: 1;
+    min-width: 0;
+    padding: 0 10px;
+}
+
+.sidebar-temp-toggle:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.5);
+    border-color: rgba(255, 255, 255, 0.65);
+}
+
+.sidebar-temp-toggle.is-active {
+    background: rgba(255, 255, 255, 0.74);
+    border-color: rgba(255, 255, 255, 0.9);
+    color: #222;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.sidebar-temp-toggle.is-active:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.9);
+}
+
+.sidebar-temp-clear {
+    flex: none;
+    padding: 0 10px;
+    color: rgba(0, 0, 0, 0.72);
+}
+
+.sidebar-temp-clear:hover:not(:disabled) {
+    background: rgba(229, 57, 53, 0.18);
+    border-color: rgba(229, 57, 53, 0.45);
+    color: #b71c1c;
+}
+
+.sidebar-temp-toggle:disabled,
+.sidebar-temp-clear:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.sidebar-temp-toggle i,
+.sidebar-temp-toggle svg,
+.sidebar-temp-clear i,
+.sidebar-temp-clear svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+}

@@ -255,9 +255,7 @@
     // 角色页不需要的内置顶栏元素：模型名、上下文用量环（角色页不发知识库命中信号）
     TopbarPlugins.removeSlot('topbar-left', 'model');
     TopbarPlugins.removeSlot('topbar-left', 'ctx-gauge');
-    // 角色会话没有「定时器」概念，隐藏 chat/cron 切换按钮；
     // 右键菜单只保留「删除 / 导出」，与旧版 character-sidebar 一致
-    ChatSidebarPlugins.hideBuiltin('list-mode-toggle');
     ChatSidebarPlugins.hideBuiltin('menu-pro');
     ChatSidebarPlugins.hideBuiltin('menu-unreviewed');
     ChatSidebarPlugins.hideBuiltin('menu-knowledge');

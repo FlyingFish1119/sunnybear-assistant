@@ -73,8 +73,9 @@ const ChatSidebarPlugins = (function () {
         },
         /**
          * 注册一个侧边栏扩展组件。锚点：
+         *   'sidebar-header'  顶部「新对话」按钮下方、会话列表上方（如临时对话切换栏）
          *   'sidebar-footer'  footer 左侧按钮区（设置/刷新/导航按钮旁）
-         * 组件会收到 prop: { mainColor }，可 inject sessionStore / wsBus。
+         * 组件可 inject sessionStore / wsBus / appSettings。
          *
          * 传入 key 时按 key 去重：已存在同名槽则就地「覆盖」（用于替换核心默认设置
          * 按钮，如角色/世界页），避免再调 hideBuiltin('settings-button')。
@@ -154,25 +155,10 @@ const ChatSidebar = {
             <i data-lucide="square-plus"></i>
             <span>{{ isTempMode ? '新临时对话' : '新对话' }}</span>
         </button>
-        <div v-if="showTempSwitch" class="sidebar-temp-bar">
-            <button class="sidebar-temp-toggle"
-                    :class="{ 'is-active': isTempMode }"
-                    :disabled="sessionSelectLoading"
-                    @click="toggleTempView"
-                    :title="isTempMode ? '返回正式对话列表' : '切换到临时对话视图'">
-                <i v-if="!isTempMode" key="icon-temp" data-lucide="message-square-dashed"></i>
-                <i v-else key="icon-back" data-lucide="arrow-left"></i>
-                <span>{{ isTempMode ? '返回正式对话' : '临时对话' }}</span>
-            </button>
-            <button v-if="isTempMode"
-                    class="sidebar-temp-clear"
-                    :disabled="sessions.length === 0 || sessionSelectLoading"
-                    @click="clearTempSessions"
-                    title="清空全部临时会话">
-                <i data-lucide="trash-2"></i>
-                <span>清空</span>
-            </button>
-        </div>
+        <!-- header 插件槽（锚点 'sidebar-header'，位于新对话按钮下方、会话列表上方） -->
+        <component v-for="(slot, si) in headerSlots"
+                   :key="'sidebar-header-' + si"
+                   :is="slot.component"></component>
         <div class="sidebar-session-list"
              ref="sessionList"
              v-infinite-scroll="loadMore">
@@ -336,6 +322,8 @@ const ChatSidebar = {
             sidebarOpen: false,
             /** 被插件隐藏的内置元素 key 集合 */
             hiddenBuiltins: ChatSidebarPlugins.hiddenSnapshot(),
+            /** header 插件槽（锚点 'sidebar-header'） */
+            headerSlots: ChatSidebarPlugins.snapshot('sidebar-header'),
             /** footer 插件槽（锚点 'sidebar-footer'） */
             footerSlots: ChatSidebarPlugins.snapshot('sidebar-footer'),
             /** 提供者版本号：运行期注册/注销 provider 后由 forceRefresh 递增，驱动相关计算属性重算 */
@@ -457,30 +445,6 @@ const ChatSidebar = {
             } else if (this.sessionStore) {
                 this.sessionStore.createSession();
             }
-        },
-
-        /** 切换「正式对话 ↔ 临时对话」侧边栏视图 */
-        toggleTempView: function () {
-            var self = this;
-            if (this.sessionSelectLoading || !this.sessionStore) return;
-            var nextMode = this.isTempMode ? 'chat' : 'temp';
-            Promise.resolve(this.sessionStore.setSessionListMode(nextMode))
-                .finally(function () { self.ensureScrollable(); });
-        },
-
-        /** 一键清空全部临时会话：弹确认框后委托 store 清理 */
-        clearTempSessions: function () {
-            var self = this;
-            if (!this.sessionStore || this.sessions.length === 0) return;
-            this.$refs.confirmDialog.show({
-                title: '清空临时会话',
-                message: '确定要清空全部临时会话及其文件吗？此操作不可恢复。',
-                confirmText: '清空',
-                cancelText: '取消',
-                type: 'warning'
-            }).then(function () {
-                self.sessionStore.clearTempSessions();
-            }).catch(function () { /* 用户取消 */ });
         },
 
         /** 将单条临时会话转为正式会话 */
@@ -918,10 +882,6 @@ const ChatSidebar = {
         isTempMode: function () {
             if (this.sessionProvider) return false;
             return this.sessionStore ? this.sessionStore.isTempMode : false;
-        },
-        /** 是否显示顶部「临时对话」切换栏（仅核心聊天页显示，插件页按 list-mode-toggle / provider 自动隐藏） */
-        showTempSwitch: function () {
-            return !this.sessionProvider && !!this.sessionStore && !this.isHidden('list-mode-toggle');
         },
         // 当前会话历史是否加载中：加载期间禁止切换会话 / 新建对话
         sessionSelectLoading: function () {
