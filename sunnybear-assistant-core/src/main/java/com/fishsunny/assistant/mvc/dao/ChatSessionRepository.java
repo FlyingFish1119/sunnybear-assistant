@@ -42,6 +42,12 @@ public interface ChatSessionRepository {
      */
     public void touchUpdateTime(String id, LocalDateTime updateTime);
 
+    /**
+     * 更新会话类型（如临时会话 temp 转为正式会话 chat），同步刷新 update_time 便于在目标列表顶部展示。
+     * 其余字段（name / extension / 开关）一律不动。
+     */
+    public ChatSession updateType(String id, String type, LocalDateTime updateTime);
+
     public List<ChatSession> selectAll();
 
     /** 按 type 筛选会话列表（如 'chat'、'cron'） */

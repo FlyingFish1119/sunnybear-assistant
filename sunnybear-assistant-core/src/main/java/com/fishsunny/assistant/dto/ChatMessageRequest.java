@@ -130,6 +130,14 @@ public class ChatMessageRequest {
      */
     private Boolean forcePro;
 
+    /**
+     * 新会话类型覆写（仅核心聊天的 create 模式有意义）：
+     * 目前仅白名单放行 "temp"（临时会话），其余值或插件通道一律忽略、沿用 provider 默认类型。
+     * 注意：与上方 {@link #isTemp()}（划词小窗 temp_what_is_this）不同，这里是完整的落库会话，
+     * 只是以 type='temp' 与正式会话列表隔离。
+     */
+    private String sessionType;
+
     public ChatMessageRequest() {
     }
 

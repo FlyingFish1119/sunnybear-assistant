@@ -22,9 +22,10 @@ const ChatSessionName = {
           :style="{'--main-color': mainColor}"
           :class="{'session-name-editable': session.id}"
           @dblclick="startEdit">
-      {{ session.name === undefined ? '新对话' : session.name }}
+      {{ session.name === undefined ? (isTempSession ? '新临时对话' : '新对话') : session.name }}
     </span>
-    <input v-else
+    <span v-if="!editing && isTempSession" class="session-temp-badge" title="临时会话（不进入正式列表、不提炼记忆）">临时</span>
+    <input v-if="editing"
            v-model="draft"
            :style="{'--main-color': mainColor}"
            class="session-name-input"
@@ -49,6 +50,13 @@ const ChatSessionName = {
 
         session: function () {
             return this.sessionStore.state.currentSession;
+        },
+
+        isTempSession: function () {
+            if (this.session && this.session.id) {
+                return this.session.type === 'temp';
+            }
+            return !!this.sessionStore.isTempMode;
         }
     },
 

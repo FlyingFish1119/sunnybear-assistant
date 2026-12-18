@@ -34,7 +34,7 @@ const NextProjectButton = {
     <div class="next-project-button-wrap">
         <button class="send-area-icon-btn next-project-button"
                 :class="{ 'is-locked': !!realProjectId, 'is-unbound': forceUnbound }"
-                :disabled="!isNewSession"
+                :disabled="!isNewSession || isTempMode"
                 @click.stop="togglePanel"
                 :title="buttonTitle">
             <i :data-lucide="forceUnbound ? 'folder-x' : (realProjectId ? 'folder-open' : 'folder')"></i>
@@ -100,6 +100,10 @@ const NextProjectButton = {
         isNewSession: function () {
             return this.sessionStore ? this.sessionStore.isNewSession : false;
         },
+        // 临时对话不归属项目
+        isTempMode: function () {
+            return this.sessionStore ? this.sessionStore.isTempMode : false;
+        },
         // 原始选择：null（不指定，交给 Jev）/ 项目 id / '-1'（强制不绑定）
         projectId: function () {
             return this.sessionStore ? this.sessionStore.nextProjectId : null;
@@ -136,6 +140,7 @@ const NextProjectButton = {
             return (project && project.name) || '未知项目';
         },
         buttonTitle: function () {
+            if (this.isTempMode) return '临时对话不归属项目';
             if (!this.isNewSession) return '项目归属只对新建对话生效（当前是已有会话）';
             if (this.forceUnbound) return '下一个新对话：强制不绑定项目（点击可改）';
             if (this.realProjectId) {
@@ -178,7 +183,7 @@ const NextProjectButton = {
 
         /** 开 / 关选择面板；打开时清空上次的搜索词并聚焦输入框（可以直接敲字） */
         togglePanel: function () {
-            if (!this.isNewSession) return;
+            if (!this.isNewSession || this.isTempMode) return;
             this.panelOpen = !this.panelOpen;
             if (this.panelOpen) {
                 this.keyword = '';

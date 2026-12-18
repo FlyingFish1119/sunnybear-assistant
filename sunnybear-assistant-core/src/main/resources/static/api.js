@@ -261,6 +261,8 @@ const API = (function () {
             },
             update: function (data) { return post('session/update', data); },
             delete: function (id) { return get('session/delete?id=' + encodeURIComponent(id)); },
+            promote: function (id) { return post('session/promote?id=' + encodeURIComponent(id)); },
+            clearTemp: function () { return post('session/clear-temp'); },
             togglePro: function (id) { return post('session/toggle-pro?id=' + encodeURIComponent(id)); },
             toggleUnreviewed: function (id) { return post('session/toggle-unreviewed?id=' + encodeURIComponent(id)); }
         },

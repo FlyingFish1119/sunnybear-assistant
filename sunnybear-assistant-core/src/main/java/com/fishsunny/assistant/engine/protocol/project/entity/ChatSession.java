@@ -23,6 +23,7 @@ public class ChatSession {
 
     public static final String TYPE_CHAT = "chat";
     public static final String TYPE_CRON = "cron";
+    public static final String TYPE_TEMP = "temp";
 
     private String id;
 

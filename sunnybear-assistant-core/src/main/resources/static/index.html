@@ -608,6 +608,9 @@
                         }
                     }
                     if (session) {
+                        if (session.type === 'temp' && typeof this.sessionStore.setSessionListMode === 'function') {
+                            await this.sessionStore.setSessionListMode('temp', { keepCurrent: true });
+                        }
                         await this.sessionStore.selectSession(session);
                     } else {
                         UrlState.remove('sessionId');

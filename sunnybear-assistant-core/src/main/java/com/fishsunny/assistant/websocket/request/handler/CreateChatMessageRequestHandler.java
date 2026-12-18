@@ -82,8 +82,17 @@ public class CreateChatMessageRequestHandler extends ChatMessageRequestHandler {
         if (request.getCronId() != null) {
             chatSession = createCronChatSession(request.getCronId());
         } else {
-            // 项目归属判定与模型档位判定各自都要等一次 Jev 往返：项目判定丢进虚拟线程，跟串行流程并发跑
-            FutureTask<ChatProject> projectTask = judgeProjectTask(request);
+            // 核心聊天新建时，白名单允许客户端显式指定 type='temp'（临时会话）；插件通道始终以 provider 为准
+            String baseSessionType = provider.getSessionType().get();
+            String resolvedSessionType = (ChatSession.TYPE_CHAT.equals(baseSessionType)
+                    && ChatSession.TYPE_TEMP.equals(request.getSessionType()))
+                    ? ChatSession.TYPE_TEMP
+                    : baseSessionType;
+            boolean isTempSession = ChatSession.TYPE_TEMP.equals(resolvedSessionType);
+
+            // 项目归属判定与模型档位判定各自都要等一次 Jev 往返：项目判定丢进虚拟线程，跟串行流程并发跑；
+            // 临时会话不归入项目，直接跳过项目判定
+            FutureTask<ChatProject> projectTask = isTempSession ? null : judgeProjectTask(request);
             // 前端可显式指定新会话的模型档位（发送区按钮）；未指定时按「自动切换模型」判断复杂度
             boolean enablePro;
             if (request.getForcePro() != null) {
@@ -93,7 +102,7 @@ public class CreateChatMessageRequestHandler extends ChatMessageRequestHandler {
             } else {
                 enablePro = false;
             }
-            chatSession = createChatSession(request, enablePro, provider.getSessionType().get());
+            chatSession = createChatSession(request, enablePro, resolvedSessionType);
             // 判中项目就顺手归入：会话带上 project_id 之后，下面挂项目文档那一步自然生效
             chatSession = attachJudgedProject(chatSession, projectTask);
         }
@@ -123,8 +132,10 @@ public class CreateChatMessageRequestHandler extends ChatMessageRequestHandler {
         if (!CollectionUtils.isEmpty(request.getExtension())) {
             Map<String, Object> extension = new LinkedHashMap<>(request.getExtension());
             // projectId = -1 是前端「强制不绑定项目」的哨兵，只在请求里表达意图，
-            // 落库前把键摘掉：会话的 extension 里不该出现这个值，否则 ResolveProjectId 会当成真项目去查
-            if (ChatProjectBindings.isForceUnbound(extension.get(ChatProjectBindings.EXTENSION_KEY))) {
+            // 落库前把键摘掉：会话的 extension 里不该出现这个值，否则 ResolveProjectId 会当成真项目去查；
+            // 临时会话不归属项目，也一并摘掉可能混入的 chat_project_id
+            if (ChatSession.TYPE_TEMP.equals(sessionType)
+                    || ChatProjectBindings.isForceUnbound(extension.get(ChatProjectBindings.EXTENSION_KEY))) {
                 extension.remove(ChatProjectBindings.EXTENSION_KEY);
             }
             if (!extension.isEmpty()) {

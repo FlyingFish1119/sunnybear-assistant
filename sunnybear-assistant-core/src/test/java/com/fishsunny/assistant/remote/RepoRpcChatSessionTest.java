@@ -100,5 +100,16 @@ class RepoRpcChatSessionTest {
                 session.setUpdateTime(updateTime);
             }
         }
+
+        @Override
+        public ChatSession updateType(String id, String type, LocalDateTime updateTime) {
+            ChatSession session = db.get(id);
+            if (session == null) {
+                throw new RuntimeException("Session not found");
+            }
+            session.setType(type);
+            session.setUpdateTime(updateTime);
+            return session;
+        }
     }
 }

@@ -179,6 +179,22 @@ public class ChatSessionRepositoryImplement implements ChatSessionRepository {
                 updateTime.format(formatter), id);
     }
 
+    @Override
+    public ChatSession updateType(String id, String type, LocalDateTime updateTime) {
+        int updated = jdbcTemplate.update(
+                "UPDATE chat_session SET type = ?, update_time = ? WHERE id = ?",
+                type, updateTime.format(formatter), id
+        );
+        if (updated <= 0) {
+            throw new RuntimeException("Session not found");
+        }
+        ChatSession session = selectById(id);
+        if (session == null) {
+            throw new RuntimeException("Session not found");
+        }
+        return session;
+    }
+
 
     @Override
     @Transactional

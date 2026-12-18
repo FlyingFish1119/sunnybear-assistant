@@ -99,6 +99,42 @@ public class ChatSessionServiceImplement implements ChatSessionService {
         return deleted;
     }
 
+    @Override
+    public ChatSession promoteToChat(String id) {
+        ChatSession existing = chatSessionRepository.selectById(id);
+        if (existing == null) {
+            throw new IllegalArgumentException("会话不存在");
+        }
+        if (ChatSession.TYPE_CHAT.equals(existing.getType())) {
+            return existing;
+        }
+        if (!ChatSession.TYPE_TEMP.equals(existing.getType())) {
+            throw new IllegalArgumentException("仅临时会话支持转为正式会话");
+        }
+        return chatSessionRepository.updateType(id, ChatSession.TYPE_CHAT, LocalDateTime.now());
+    }
+
+    @Override
+    public int clearTempSessions() {
+        List<ChatSession> tempSessions = chatSessionRepository.selectByType(ChatSession.TYPE_TEMP);
+        if (tempSessions == null || tempSessions.isEmpty()) {
+            return 0;
+        }
+        int cleared = 0;
+        for (ChatSession session : tempSessions) {
+            if (session == null || session.getId() == null) {
+                continue;
+            }
+            try {
+                deleteById(session.getId());
+                cleared++;
+            } catch (Exception e) {
+                log.warn("清理临时会话失败 [{}]: {}", session.getId(), e.getMessage());
+            }
+        }
+        return cleared;
+    }
+
     /**
      * 删除会话对应的文件目录（{basePath}/session/{sessionId}）
      */

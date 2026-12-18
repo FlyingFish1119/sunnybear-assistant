@@ -152,12 +152,31 @@ const ChatSidebar = {
                 :disabled="isNewSession || sessionSelectLoading"
                 @click="createSession">
             <i data-lucide="square-plus"></i>
-            <span>新对话</span>
+            <span>{{ isTempMode ? '新临时对话' : '新对话' }}</span>
         </button>
+        <div v-if="showTempSwitch" class="sidebar-temp-bar">
+            <button class="sidebar-temp-toggle"
+                    :class="{ 'is-active': isTempMode }"
+                    :disabled="sessionSelectLoading"
+                    @click="toggleTempView"
+                    :title="isTempMode ? '返回正式对话列表' : '切换到临时对话视图'">
+                <i v-if="!isTempMode" key="icon-temp" data-lucide="message-square-dashed"></i>
+                <i v-else key="icon-back" data-lucide="arrow-left"></i>
+                <span>{{ isTempMode ? '返回正式对话' : '临时对话' }}</span>
+            </button>
+            <button v-if="isTempMode"
+                    class="sidebar-temp-clear"
+                    :disabled="sessions.length === 0 || sessionSelectLoading"
+                    @click="clearTempSessions"
+                    title="清空全部临时会话">
+                <i data-lucide="trash-2"></i>
+                <span>清空</span>
+            </button>
+        </div>
         <div class="sidebar-session-list"
              ref="sessionList"
              v-infinite-scroll="loadMore">
-            <div v-if="sessions.length === 0" class="sidebar-empty">暂无对话</div>
+            <div v-if="sessions.length === 0" class="sidebar-empty">{{ isTempMode ? '暂无临时对话' : '暂无对话' }}</div>
             <!-- 分组已拍平成一维行数组，方便统一渲染 -->
             <div v-for="row in sessionRows"
                  :key="row.key"
@@ -186,6 +205,12 @@ const ChatSidebar = {
              class="session-context-menu"
              :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
              @click.stop>
+            <div v-if="contextMenu.session && contextMenu.session.type === 'temp'"
+                 class="session-context-menu-item"
+                 @click="promoteSession(contextMenu.session)">
+                <i data-lucide="arrow-up-right" style="width: 16px; height: 16px;"></i>
+                <span>转为正式会话</span>
+            </div>
             <div v-if="!isHidden('menu-delete')" class="session-context-menu-item" @click="deleteSession(contextMenu.session)">
                 <i data-lucide="trash-2" style="width: 16px; height: 16px;"></i>
                 <span>删除会话</span>
@@ -202,8 +227,8 @@ const ChatSidebar = {
                 <i data-lucide="database" style="width: 16px; height: 16px;"></i>
                 <span>查看知识库</span>
             </div>
-            <!-- 归入项目：悬停向右展开项目子菜单 -->
-            <div v-if="!isHidden('menu-project')"
+            <!-- 归入项目：悬停向右展开项目子菜单（临时会话不归属项目） -->
+            <div v-if="!isHidden('menu-project') && (!contextMenu.session || contextMenu.session.type !== 'temp')"
                  class="session-context-menu-item has-submenu"
                  @mouseenter="openProjectSub"
                  @mouseleave="scheduleCloseProjectSub">
@@ -227,8 +252,8 @@ const ChatSidebar = {
                     </div>
                 </div>
             </div>
-            <!-- 移出项目：只在会话已有归属时出现 -->
-            <div v-if="!isHidden('menu-project') && sessionProject(contextMenu.session)"
+            <!-- 移出项目：只在会话已有归属时出现（临时会话不归属项目） -->
+            <div v-if="!isHidden('menu-project') && (!contextMenu.session || contextMenu.session.type !== 'temp') && sessionProject(contextMenu.session)"
                  class="session-context-menu-item"
                  @click="detachFromProject(contextMenu.session)">
                 <i data-lucide="layers" style="width: 16px; height: 16px;"></i>
@@ -432,6 +457,37 @@ const ChatSidebar = {
             } else if (this.sessionStore) {
                 this.sessionStore.createSession();
             }
+        },
+
+        /** 切换「正式对话 ↔ 临时对话」侧边栏视图 */
+        toggleTempView: function () {
+            var self = this;
+            if (this.sessionSelectLoading || !this.sessionStore) return;
+            var nextMode = this.isTempMode ? 'chat' : 'temp';
+            Promise.resolve(this.sessionStore.setSessionListMode(nextMode))
+                .finally(function () { self.ensureScrollable(); });
+        },
+
+        /** 一键清空全部临时会话：弹确认框后委托 store 清理 */
+        clearTempSessions: function () {
+            var self = this;
+            if (!this.sessionStore || this.sessions.length === 0) return;
+            this.$refs.confirmDialog.show({
+                title: '清空临时会话',
+                message: '确定要清空全部临时会话及其文件吗？此操作不可恢复。',
+                confirmText: '清空',
+                cancelText: '取消',
+                type: 'warning'
+            }).then(function () {
+                self.sessionStore.clearTempSessions();
+            }).catch(function () { /* 用户取消 */ });
+        },
+
+        /** 将单条临时会话转为正式会话 */
+        promoteSession: function (session) {
+            this.closeContextMenu();
+            if (!session || !session.id || !this.sessionStore) return;
+            this.sessionStore.promoteSession(session);
         },
 
         /**
@@ -857,6 +913,15 @@ const ChatSidebar = {
         },
         isNewSession: function () {
             return this.currentSession && !this.currentSession.id;
+        },
+        /** 当前侧边栏是否处于「临时对话」视图（插件页恒为 false） */
+        isTempMode: function () {
+            if (this.sessionProvider) return false;
+            return this.sessionStore ? this.sessionStore.isTempMode : false;
+        },
+        /** 是否显示顶部「临时对话」切换栏（仅核心聊天页显示，插件页按 list-mode-toggle / provider 自动隐藏） */
+        showTempSwitch: function () {
+            return !this.sessionProvider && !!this.sessionStore && !this.isHidden('list-mode-toggle');
         },
         // 当前会话历史是否加载中：加载期间禁止切换会话 / 新建对话
         sessionSelectLoading: function () {

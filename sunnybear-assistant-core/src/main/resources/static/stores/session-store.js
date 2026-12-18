@@ -135,7 +135,7 @@ const SessionStore = (function () {
         sessionsHasMore: true,
         /** 触底加载更早一页是否进行中 */
         sessionsLoadingMore: false,
-        /** 会话列表模式：chat / cron */
+        /** 会话列表模式：chat / temp / cron */
         sessionListMode: 'chat',
         /**
          * 项目字典：id → 项目对象（name / color / description）。
@@ -337,6 +337,7 @@ const SessionStore = (function () {
         get sessionsHasMore() { return state.sessionsHasMore; },
         get sessionsLoadingMore() { return state.sessionsLoadingMore; },
         get sessionListMode() { return state.sessionListMode; },
+        get isTempMode() { return state.sessionListMode === 'temp'; },
         get currentSession() { return state.currentSession; },
         get currentMessages() { return state.currentMessages; },
         get currentSessionId() { return currentSessionId(); },
@@ -551,6 +552,37 @@ const SessionStore = (function () {
             this.refreshSessions();
         },
 
+        /**
+         * 切换会话列表视图（chat ↔ temp）：清空列表并重拉。
+         * 默认同步把不匹配目标视图的当前会话切到空白新对话，让用户切进「临时对话」就能直接开聊；
+         * 传入 { keepCurrent: true } 时保留当前会话（供 URL 刷新恢复等场景使用）。
+         */
+        async setSessionListMode(mode, options) {
+            const target = mode === 'temp' ? 'temp' : 'chat';
+            if (state.sessionListMode === target) return;
+            state.sessionListMode = target;
+            state.sessions = [];
+            state.sessionsHasMore = true;
+            if (target === 'temp') {
+                // 临时会话不归属项目，清掉可能残留的下一次新建项目指定
+                state.nextProjectId = null;
+            }
+            const keepCurrent = !!(options && options.keepCurrent);
+            if (!keepCurrent && currentSessionId()) {
+                const currentType = state.currentSession.type || 'chat';
+                if (currentType !== target) {
+                    discardPendingChunks();
+                    ui.clearMdCache();
+                    WsBus.emit('agent-log:clear');
+                    state.currentSession = {};
+                    state.currentMessages = [];
+                    state.compressMap = {};
+                    state.requestStateMap = {};
+                }
+            }
+            return this.refreshSessions();
+        },
+
         /** 按 id 查找会话对象（返回 state.sessions 中的引用） */
         getSessionById(id) {
             return state.sessions.find(s => s.id === id);
@@ -724,6 +756,77 @@ const SessionStore = (function () {
             }
         },
 
+        /**
+         * 将临时会话（type='temp'）转为正式会话（type='chat'）。
+         * 成功后从临时列表移除；若它正是当前打开的会话，就地更新其 type，不打断继续对话。
+         * @returns {Promise<boolean>} 是否转正成功
+         */
+        async promoteSession(session) {
+            if (!session || !session.id) return false;
+            try {
+                const result = await API.session.promote(session.id);
+                if (result.status === 200) {
+                    const updated = result.data || Object.assign({}, session, { type: 'chat' });
+                    if (state.sessionListMode === 'temp') {
+                        const idx = state.sessions.findIndex(s => s.id === session.id);
+                        if (idx !== -1) state.sessions.splice(idx, 1);
+                    } else {
+                        this.upsertSession(updated);
+                    }
+                    if (currentSessionId() === session.id) {
+                        Object.assign(state.currentSession, updated);
+                    }
+                    ElementPlus.ElMessage.success('已转为正式会话');
+                    return true;
+                }
+                ElementPlus.ElMessage.error(result.message || '转为正式会话失败');
+                return false;
+            } catch (error) {
+                ElementPlus.ElMessage.error('网络请求失败，请检查网络连接');
+                console.error('转为正式会话失败:', error);
+                return false;
+            }
+        },
+
+        /**
+         * 一键清空全部临时会话（type='temp'）。
+         * @returns {Promise<boolean>} 是否清理成功
+         */
+        async clearTempSessions() {
+            try {
+                const result = await API.session.clearTemp();
+                if (result.status === 200) {
+                    const count = (result.data && typeof result.data.count === 'number') ? result.data.count : 0;
+                    if (state.sessionListMode === 'temp') {
+                        state.sessions = [];
+                        state.sessionsHasMore = false;
+                    }
+                    if (state.currentSession && state.currentSession.type === 'temp') {
+                        discardPendingChunks();
+                        ui.clearMdCache();
+                        WsBus.emit('agent-log:clear');
+                        state.currentSession = {};
+                        state.currentMessages = [];
+                        state.compressMap = {};
+                        state.requestStateMap = {};
+                    }
+                    if (count > 0) {
+                        WsBus.emit('session:deleted');
+                        ElementPlus.ElMessage.success('已清空 ' + count + ' 条临时会话');
+                    } else {
+                        ElementPlus.ElMessage.info('没有可清理的临时会话');
+                    }
+                    return true;
+                }
+                ElementPlus.ElMessage.error(result.message || '清空临时会话失败');
+                return false;
+            } catch (error) {
+                ElementPlus.ElMessage.error('网络请求失败，请检查网络连接');
+                console.error('清空临时会话失败:', error);
+                return false;
+            }
+        },
+
         /** 切换会话 Pro 模式（普通 ↔ 高级），并同步列表与当前会话对象 */
         async toggleSessionPro(session) {
             const enabling = !session.enablePro;
@@ -794,6 +897,10 @@ const SessionStore = (function () {
             if (!sessionId && state.nextProForce !== null) {
                 request.forcePro = state.nextProForce;
             }
+            // 处于「临时对话」视图时，新建会话落为 type='temp'
+            if (!sessionId && state.sessionListMode === 'temp') {
+                request.sessionType = 'temp';
+            }
             if (payload.files && payload.files.length > 0) {
                 request.files = payload.files;
             }
@@ -806,11 +913,11 @@ const SessionStore = (function () {
                     console.error('buildCreateRequest 钩子出错:', e);
                 }
             }
-            // 新建会话 + 发送区选定了项目归属：强制挂上 project_id
+            // 新建会话 + 发送区选定了项目归属：强制挂上 project_id（临时会话不归属项目）
             // （服务端见新会话已自带 chat_project_id 就跳过 Jev 归属判定，直接归入该项目）
             // 值也可能是 '-1'（强制不绑定）：照样发出去，由服务端认这个哨兵并把它从会话上摘掉
             // 放在插件钩子之后合并，保证「主人显式指定」永远优先，不被角色 / 世界插件的 extension 覆盖
-            if (!sessionId && state.nextProjectId) {
+            if (!sessionId && state.sessionListMode !== 'temp' && state.nextProjectId) {
                 request.extension = Object.assign({}, request.extension,
                     { [PROJECT_EXTENSION_KEY]: state.nextProjectId });
             }

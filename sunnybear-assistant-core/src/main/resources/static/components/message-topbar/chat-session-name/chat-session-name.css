@@ -16,6 +16,23 @@
     transition: all 0.3s ease;
 }
 
+/* ---- 临时会话小徽章 ---- */
+.session-temp-badge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    margin-left: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    color: #666;
+    background: rgba(0, 0, 0, 0.06);
+    border: 1px dashed rgba(0, 0, 0, 0.2);
+    user-select: none;
+}
+
 /* ---- 编辑状态：行内输入框 ---- */
 .session-name-input {
     font-size: inherit;

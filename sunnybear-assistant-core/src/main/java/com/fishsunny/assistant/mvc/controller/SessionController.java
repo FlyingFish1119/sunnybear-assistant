@@ -109,6 +109,41 @@ public class SessionController {
     }
 
     /**
+     * 将临时会话（type='temp'）转为正式会话（type='chat'）
+     */
+    @PostMapping("/promote")
+    public RestResponse promote(@RequestParam("id") String id) {
+        if (!StringUtils.hasText(id)) {
+            return new RestResponse().error("会话 ID 不能为空");
+        }
+        try {
+            ChatSession promoted = chatSessionService.promoteToChat(id);
+            return new RestResponse().success(promoted);
+        } catch (IllegalArgumentException e) {
+            return new RestResponse().error(e.getMessage());
+        } catch (Exception e) {
+            log.error("转为正式会话失败: id={}", id, e);
+            return new RestResponse().error("转为正式会话失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 一键清空全部临时会话（type='temp'），含消息记录与会话沙箱目录
+     */
+    @PostMapping("/clear-temp")
+    public RestResponse clearTemp() {
+        try {
+            int count = chatSessionService.clearTempSessions();
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("count", count);
+            return new RestResponse().success(data);
+        } catch (Exception e) {
+            log.error("清空临时会话失败", e);
+            return new RestResponse().error("清空临时会话失败: " + e.getMessage());
+        }
+    }
+
+    /**
      * 切换会话的 Pro 模式（普通 ↔ 高级），直接切换无需确认
      */
     @PostMapping("/toggle-pro")

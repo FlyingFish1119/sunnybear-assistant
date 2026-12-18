@@ -50,4 +50,10 @@ public interface ChatSessionService {
     public List<ChatSession> findByTypeAndExtensionValue(String type, String jsonKey, String value);
 
     public ChatSession deleteById(String id);
+
+    /** 将临时会话（type='temp'）转为正式会话（type='chat'）；已是正式会话则幂等返回 */
+    public ChatSession promoteToChat(String id);
+
+    /** 一键清空全部临时会话（type='temp'），连同各自消息与会话文件目录一并删除，返回清理条数 */
+    public int clearTempSessions();
 }
