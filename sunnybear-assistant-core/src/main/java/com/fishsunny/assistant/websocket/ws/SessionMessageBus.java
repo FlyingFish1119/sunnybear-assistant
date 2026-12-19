@@ -50,6 +50,13 @@ public class SessionMessageBus {
     }
 
     /**
+     * 订阅快照：与 {@code bus.active} 在同一把锁内原子读取，避免调用方把
+     * 「对话已结束（active=false）」和「对话仍在跑、缓冲刚因落库清空（active=true && events.isEmpty()）」混为一谈。
+     */
+    public record SubscribeResult(boolean active, List<Event> events) {
+    }
+
+    /**
      * 发布一条会话级消息：追加到缓冲 + 广播给所有订阅连接。
      * append 与 broadcast 在同一把锁内完成，配合 subscribe 的快照读取，保证订阅续传与实时推送不重不漏。
      */
@@ -81,13 +88,13 @@ public class SessionMessageBus {
     }
 
     /**
-     * 订阅会话：把连接加入订阅者集合，返回当前进行中一轮的已缓存事件快照（重连续传用）。
+     * 订阅会话：把连接加入订阅者集合，原子返回当前轮是否仍在进行及已缓存事件快照（重连续传用）。
      */
-    public List<Event> subscribe(String sessionId, WebSocketSession connection) {
+    public SubscribeResult subscribe(String sessionId, WebSocketSession connection) {
         Bus bus = buses.computeIfAbsent(sessionId, k -> new Bus());
         synchronized (bus) {
             bus.subscribers.add(connection);
-            return new ArrayList<>(bus.buffer);
+            return new SubscribeResult(bus.active, new ArrayList<>(bus.buffer));
         }
     }
 
@@ -95,7 +102,7 @@ public class SessionMessageBus {
      * 独占订阅：先把连接从其他所有会话总线上退订，再订阅当前会话。
      * 保证一个连接同一时刻只订阅一个会话（打开哪个会话就收哪个会话的消息）。
      */
-    public List<Event> subscribeExclusive(String sessionId, WebSocketSession connection) {
+    public SubscribeResult subscribeExclusive(String sessionId, WebSocketSession connection) {
         for (Map.Entry<String, Bus> entry : buses.entrySet()) {
             if (sessionId.equals(entry.getKey())) {
                 continue;

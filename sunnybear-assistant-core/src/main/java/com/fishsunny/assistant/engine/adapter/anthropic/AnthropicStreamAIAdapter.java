@@ -2,6 +2,7 @@ package com.fishsunny.assistant.engine.adapter.anthropic;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fishsunny.assistant.engine.adapter.AIAdapterOption;
+import com.fishsunny.assistant.engine.adapter.HandleTTSAble;
 import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.anthropic.AnthropicAIRequest;
@@ -21,7 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-public class AnthropicStreamAIAdapter extends AnthropicBaseAIAdapter {
+public class AnthropicStreamAIAdapter extends AnthropicBaseAIAdapter implements HandleTTSAble {
 
     public AnthropicStreamAIAdapter(AIAdapterOption option) throws Exception {
         super(option);
@@ -161,6 +162,22 @@ public class AnthropicStreamAIAdapter extends AnthropicBaseAIAdapter {
         }
         AnthropicStreamResponse event = (AnthropicStreamResponse) response;
         return AnthropicStreamResponse.TYPE_MESSAGE_STOP.equals(event.getType());
+    }
+
+    @Override
+    public String extractTTSText(AIResponse targetChunk) {
+        if (!targetRespCls.isAssignableFrom(targetChunk.getClass())) {
+            return null;
+        }
+        AnthropicStreamResponse event = (AnthropicStreamResponse) targetChunk;
+        if (!AnthropicStreamResponse.TYPE_CONTENT_BLOCK_DELTA.equals(event.getType())) {
+            return null;
+        }
+        JsonNode deltaNode = event.getDelta();
+        if (deltaNode == null || !"text_delta".equals(deltaNode.path("type").asText())) {
+            return null;
+        }
+        return deltaNode.path("text").asText(null);
     }
 
     // ==================== Accumulation state ====================

@@ -1,6 +1,7 @@
 package com.fishsunny.assistant.engine.adapter.responses;
 
 import com.fishsunny.assistant.engine.adapter.AIAdapterOption;
+import com.fishsunny.assistant.engine.adapter.HandleTTSAble;
 import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.project.ChatRequest;
@@ -19,7 +20,7 @@ import java.util.List;
  * @Project sunnybear-assistant-core
  * @Author FlyingFish-SunnyBear
  */
-public class ResponsesAIAdapter extends ResponsesBaseAIAdapter {
+public class ResponsesAIAdapter extends ResponsesBaseAIAdapter implements HandleTTSAble {
 
     private final StringBuilder content = new StringBuilder();
     private final StringBuilder reasoning = new StringBuilder();
@@ -61,6 +62,14 @@ public class ResponsesAIAdapter extends ResponsesBaseAIAdapter {
     @Override
     public boolean finished(AIResponse response) {
         return true;
+    }
+
+    @Override
+    public String extractTTSText(AIResponse targetChunk) {
+        if (!super.targetRespCls.isAssignableFrom(targetChunk.getClass())) {
+            return null;
+        }
+        return parseOutput(((ResponsesAIResponse) targetChunk).getOutput()).text();
     }
 
     @Override

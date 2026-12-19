@@ -129,6 +129,8 @@ const SessionStore = (function () {
     }
 
     const state = reactive({
+        /** 当前正在重播整轮 TTS 语音的消息 id（null 表示未在重播，供 🔊 按钮高亮与播停切换） */
+        playingTtsMsgId: null,
         /** 会话列表（已加载子集，始终按 updateTime 降序，单一数据源） */
         sessions: [],
         /** 是否还有更早的会话可加载（触底翻页后由服务端 hasMore 更新） */
@@ -1066,7 +1068,7 @@ const SessionStore = (function () {
             if (currentSessionId() !== sessionId) {
                 return false;
             }
-            // 能收到 REPLAY_MESSAGE 说明后端还有在途事件（缓冲为空时根本不发这个帧），
+            // 能收到 REPLAY_MESSAGE 说明后端该会话仍在进行中（bus.active=true；若已结束后端会直接回 END），
             // 即本轮仍在进行：置流式标记，让发送键显示为「停止」，而不是灰掉的纸飞机。
             // 之前置 false 是因为旧缓冲一定含 START 帧会再置 true；缓冲按落库清空后 START 可能已被清掉。
             state.streamingMap[sessionId] = true;
@@ -1307,22 +1309,12 @@ const SessionStore = (function () {
             }
         },
 
-        /** 处理 TTS_AUDIO 帧：把音频注入流式消息的 extension（保序）并实时入队播放 */
+        /** 处理 TTS_AUDIO 帧：实时入队播放（支持后端透传 format） */
         handleTtsAudio(ttsFrame) {
             if (!ttsFrame || ttsFrame.sessionId !== currentSessionId() || !ui.isTtsEnabled()) {
                 return;
             }
-            const ttsStreamingMessage = state.currentMessages.findLast(m => m.sessionId === ttsFrame.sessionId
-                && m.role === 'assistant' && m.id && String(m.id).startsWith('streaming_'));
-            if (ttsStreamingMessage) {
-                ttsStreamingMessage.extension = ttsStreamingMessage.extension || {};
-                if (!ttsStreamingMessage.extension.audios) {
-                    ttsStreamingMessage.extension.audios = [];
-                }
-                ttsStreamingMessage.extension.audios.push(ttsFrame.audio);
-                ttsStreamingMessage._v = (ttsStreamingMessage._v || 0) + 1;
-            }
-            ui.enqueueTts(ttsFrame.audio);
+            ui.enqueueTts({ audio: ttsFrame.audio, format: ttsFrame.format });
         },
 
         /**

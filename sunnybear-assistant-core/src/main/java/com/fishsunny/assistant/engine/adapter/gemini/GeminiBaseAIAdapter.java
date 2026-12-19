@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fishsunny.assistant.engine.adapter.AIAdapter;
 import com.fishsunny.assistant.engine.adapter.AIAdapterOption;
+import com.fishsunny.assistant.engine.adapter.HandleTTSAble;
 import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.gemini.GeminiAIRequest;
@@ -54,7 +55,7 @@ import java.util.*;
  * @Project sunnybear-assistant-core
  * @Author FlyingFish-SunnyBear
  */
-public abstract class GeminiBaseAIAdapter extends AIAdapter {
+public abstract class GeminiBaseAIAdapter extends AIAdapter implements HandleTTSAble {
 
     protected static final Logger log = LoggerFactory.getLogger(GeminiBaseAIAdapter.class);
 
@@ -653,6 +654,32 @@ public abstract class GeminiBaseAIAdapter extends AIAdapter {
             return new RuntimeException("Gemini 拒绝生成，blockReason=" + feedback.getBlockReason());
         }
         return new RuntimeException("Gemini 未返回任何候选内容（candidates 为空）");
+    }
+
+    // ==================== TTS（HandleTTSAble） ====================
+
+    /**
+     * Gemini 流式（GeminiStreamResponse）与非流式（GeminiAIResponse）共用同一套响应结构，
+     * 直接在基类实现 HandleTTSAble：只朗读普通正文 part，跳过思考摘要（thought=true）和工具调用（functionCall）。
+     */
+    @Override
+    public String extractTTSText(AIResponse targetChunk) {
+        if (!targetRespCls.isAssignableFrom(targetChunk.getClass())) {
+            throw new RuntimeException("Invalid response class: " + targetChunk.getClass().getName());
+        }
+        GeminiAIResponse response = (GeminiAIResponse) targetChunk;
+        GeminiCandidate candidate = response.firstCandidate();
+        if (candidate == null || candidate.getContent() == null || CollectionUtils.isEmpty(candidate.getContent().getParts())) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (GeminiPart part : candidate.getContent().getParts()) {
+            if (part.getFunctionCall() != null || Boolean.TRUE.equals(part.getThought()) || part.getText() == null) {
+                continue;
+            }
+            sb.append(part.getText());
+        }
+        return sb.toString();
     }
 
     // ==================== 未使用的转换方向 ====================

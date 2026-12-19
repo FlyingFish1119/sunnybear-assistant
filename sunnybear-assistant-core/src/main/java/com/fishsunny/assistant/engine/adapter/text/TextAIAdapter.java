@@ -22,7 +22,6 @@ import com.fishsunny.assistant.engine.protocol.text.TextAIResponse;
 import com.fishsunny.assistant.engine.protocol.text.messages.TextMessage;
 import com.fishsunny.assistant.engine.protocol.text.messages.role.TextAssistantMessage;
 import com.fishsunny.assistant.engine.protocol.text.response.TextChoice;
-import com.fishsunny.assistant.engine.tts.TTSSpeaker;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
@@ -105,64 +104,23 @@ public class TextAIAdapter extends TextBaseAIAdapter implements HandleTTSAble {
     }
 
     // ------------------------------------------------------------------
-    // TTS：HandleTTSAble 实现。非流式整条响应一次到达（finished() 恒 true），
-    // 直接在 typed 的 TextAssistantMessage 上取 content，不做 master 转换。
-    // 合成同步：凑成句才调一次 TTS；文本由引擎先推，音频随文本节奏经 onTTSAudio 交还。
+    // TTS：HandleTTSAble 实现。只负责抽取非流式完整正文（reasoning_content 独立不读）。
     // ------------------------------------------------------------------
 
-    /** 回合级句子合成器；懒建（工厂注入的 ttsClient 为 null 表示 TTS 未启用） */
-    private TTSSpeaker ttsSpeaker;
-
-    private TTSSpeaker tts() {
-        if (ttsSpeaker == null && ttsClient != null) {
-            ttsSpeaker = new TTSSpeaker(ttsClient);
-        }
-        return ttsSpeaker;
-    }
-
     @Override
-    public String onTTSChunk(AIResponse targetChunk, boolean finished) {
-        TTSSpeaker speaker = tts();
-        if (speaker == null) {
-            return null;
-        }
+    public String extractTTSText(AIResponse targetChunk) {
         if (!super.targetRespCls.equals(targetChunk.getClass())) {
             throw new RuntimeException("Invalid response class: " + targetChunk.getClass().getName());
         }
         TextAIResponse textAIResponse = (TextAIResponse) targetChunk;
-        // 本 chunk 产出的句音频（罕见多段时按序拼接——mp3 为帧流，串接可顺序解码）
-        StringBuilder audio = new StringBuilder();
+        StringBuilder sb = new StringBuilder();
         for (TextChoice choice : textAIResponse.getChoices()) {
-            if (choice.getMessage() instanceof TextAssistantMessage assistantMessage && StringUtils.hasText(assistantMessage.getContent())) {
-                // 非流式同一条消息可能既有正文又有工具调用：正文属于可朗读的 prose，
-                // 工具参数在独立字段里不会混入；reasoning_content 独立成字段，天然不读
-                String sentence = speaker.feedText(assistantMessage.getContent());
-                if (sentence != null) {
-                    audio.append(sentence);
-                }
+            if (choice.getMessage() instanceof TextAssistantMessage assistantMessage
+                    && StringUtils.hasText(assistantMessage.getContent())) {
+                sb.append(assistantMessage.getContent());
             }
         }
-        if (finished) {
-            // 流结束：冲刷剩余缓冲（尾部也会合成返回）
-            String tail = speaker.flush();
-            if (tail != null) {
-                audio.append(tail);
-            }
-        }
-        return StringUtils.hasText(audio) ? audio.toString() : null;
-    }
-
-    @Override
-    public String fullAudioBase64() {
-        // 整轮可读正文（collectChunk 已把全部正文收进 content）过滤代码后一次性合成，供入库
-        return TTSSpeaker.synthesizeSpeakable(ttsClient, content.toString());
-    }
-
-    @Override
-    public void cancelTTS() {
-        if (ttsSpeaker != null) {
-            ttsSpeaker.cancel();
-        }
+        return sb.toString();
     }
 
     private final List<ToolCall> toolCallCache = new ArrayList<>();

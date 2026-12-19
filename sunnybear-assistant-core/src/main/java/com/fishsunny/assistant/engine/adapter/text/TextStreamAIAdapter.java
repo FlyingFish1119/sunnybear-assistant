@@ -23,7 +23,6 @@ import com.fishsunny.assistant.engine.protocol.text.TextStreamAIResponse;
 import com.fishsunny.assistant.engine.protocol.text.messages.TextMessage;
 import com.fishsunny.assistant.engine.protocol.text.messages.role.TextAssistantMessage;
 import com.fishsunny.assistant.engine.protocol.text.response.TextStreamChoice;
-import com.fishsunny.assistant.engine.tts.TTSSpeaker;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
@@ -117,69 +116,24 @@ public class TextStreamAIAdapter extends TextBaseAIAdapter implements HandleTTSA
     }
 
     // ------------------------------------------------------------------
-    // TTS：HandleTTSAble 实现。直接吃本协议的 delta（TextAssistantMessage 的 typed 字段），
-    // 不做 master 转换。adapter 每 AI 回合一个实例 → 断句状态回合级独立。
-    // 合成同步：凑成句才调一次 TTS；文本由引擎先推，音频随文本节奏经 onTTSAudio 交还。
+    // TTS：HandleTTSAble 实现。只负责抽取本帧新增的可朗读正文（跳过 tool_calls / reasoning）。
     // ------------------------------------------------------------------
 
-    /** 回合级句子合成器；懒建（工厂注入的 ttsClient 为 null 表示 TTS 未启用） */
-    private TTSSpeaker ttsSpeaker;
-
-    private TTSSpeaker tts() {
-        if (ttsSpeaker == null && ttsClient != null) {
-            ttsSpeaker = new TTSSpeaker(ttsClient);
-        }
-        return ttsSpeaker;
-    }
-
     @Override
-    public String onTTSChunk(AIResponse targetChunk, boolean finished) {
-        TTSSpeaker speaker = tts();
-        if (speaker == null) {
-            return null;
-        }
+    public String extractTTSText(AIResponse targetChunk) {
         if (!super.targetRespCls.equals(targetChunk.getClass())) {
             throw new RuntimeException("Invalid response class: " + targetChunk.getClass().getName());
         }
         TextStreamAIResponse textAIResponse = (TextStreamAIResponse) targetChunk;
-        // 本 chunk 产出的句音频（罕见多段时按序拼接——mp3 为帧流，串接可顺序解码）
-        StringBuilder audio = new StringBuilder();
+        StringBuilder sb = new StringBuilder();
         for (TextStreamChoice choice : textAIResponse.getChoices()) {
-            if (choice.getDelta() instanceof TextAssistantMessage assistantMessage) {
-                // 工具调用参数增量块不朗读；reasoning_content 不读（本协议它独立成字段）
-                if (!CollectionUtils.isEmpty(assistantMessage.getTool_calls())) {
-                    continue;
-                }
-                if (!StringUtils.hasText(assistantMessage.getContent())) {
-                    continue;
-                }
-                String sentence = speaker.feedText(assistantMessage.getContent());
-                if (sentence != null) {
-                    audio.append(sentence);
-                }
+            if (choice.getDelta() instanceof TextAssistantMessage assistantMessage
+                    && CollectionUtils.isEmpty(assistantMessage.getTool_calls())
+                    && StringUtils.hasText(assistantMessage.getContent())) {
+                sb.append(assistantMessage.getContent());
             }
         }
-        if (finished) {
-            // 流结束：冲刷剩余缓冲（尾部也会合成返回）
-            String tail = speaker.flush();
-            if (tail != null) {
-                audio.append(tail);
-            }
-        }
-        return !audio.isEmpty() ? audio.toString() : null;
-    }
-
-    @Override
-    public String fullAudioBase64() {
-        // 整轮可读正文（collectChunk 已把全部正文收进 content）过滤代码后一次性合成，供入库
-        return TTSSpeaker.synthesizeSpeakable(ttsClient, content.toString());
-    }
-
-    @Override
-    public void cancelTTS() {
-        if (ttsSpeaker != null) {
-            ttsSpeaker.cancel();
-        }
+        return sb.toString();
     }
 
     private final Map<String, StandardToolRequest> toolCallMap = new HashMap<>();

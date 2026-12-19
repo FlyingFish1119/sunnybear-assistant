@@ -19,6 +19,7 @@ import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.TokenUsage;
 import com.fishsunny.assistant.engine.protocol.UsageSource;
+import com.fishsunny.assistant.engine.tts.TTSSession;
 import lombok.Data;
 import lombok.experimental.Accessors;
 import lombok.extern.slf4j.Slf4j;
@@ -129,6 +130,11 @@ public class ChatHttpHandler {
         AIAdapter adapter = adapterFactory.getAdapter(adapterName, safeStream);
 
         HandleTTSAble ttsAble = Boolean.TRUE.equals(option.getEnableTTS()) && adapter instanceof HandleTTSAble handle ? handle : null;
+        TTSSession ttsSession = (ttsAble != null && adapter.getTtsClient() != null)
+                ? new TTSSession(adapter.getTtsClient(),
+                inTranslate != null ? inTranslate::onTTSAudio : null,
+                "tts-worker" + (StringUtils.hasText(passId) ? "-" + passId : ""))
+                : null;
 
         // 空闲/无效信息超时只作用于流式 SSE：流式对端靠有效 data 消息/keep-alive 保活，
         // 静默才判定超时。非流式是普通 HTTP 整包响应，本身没有保活机制，服务端思考较久时
@@ -142,9 +148,12 @@ public class ChatHttpHandler {
         AtomicReference<Stream<String>> streamRef = new AtomicReference<>();
         BlockingQueue<StreamEvent> queue = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
 
-        // 取消时立即唤醒收流循环：清空队列保证 offer 必成功，再投一个取消事件让主线程退出阻塞等待。
+        // 取消时立即唤醒收流循环并中止后台 TTS 合成：清空队列保证 offer 必成功，再投一个取消事件让主线程退出阻塞等待。
         // 幂等（重复执行只是再清一次空队列），故不惧 onCancel 的并发补跑
         Runnable wakeup = () -> {
+            if (ttsSession != null) {
+                ttsSession.cancel();
+            }
             queue.clear();
             if (queue.offer(StreamEvent.ofCancel())) {
                 log.warn("Stream event queue is full, cancel event may be dropped.");
@@ -214,20 +223,20 @@ public class ChatHttpHandler {
                     }
                 }
 
-                // 文本先行推给调用方，之后才轮到 TTS（同步合成会短暂阻塞收流循环）
+                // 文本先行推给调用方，之后非阻塞喂给 TTS 异步队列（纯内存断句，不阻塞吐字）
                 AIResponse converted = adapter.convertToMaster(response);
                 if (inTranslate != null) {
                     inTranslate.onTranslate(converted);
                 }
 
-                boolean finished = adapter.finished(response);
-
-                if (ttsAble != null) {
-                    String audio = ttsAble.onTTSChunk(response, finished);
-                    if (audio != null && inTranslate != null) {
-                        inTranslate.onTTSAudio(audio);
+                if (ttsSession != null) {
+                    String speakableChunk = ttsAble.extractTTSText(response);
+                    if (StringUtils.hasText(speakableChunk)) {
+                        ttsSession.feed(speakableChunk);
                     }
                 }
+
+                boolean finished = adapter.finished(response);
                 if (finished) {
                     streamCompleted = true;
                     // OpenAI 兼容流式把 usage 放在 finish 帧之后的独立尾帧里：短暂排空队列尽力取到。
@@ -241,12 +250,13 @@ public class ChatHttpHandler {
                     break;
                 }
             }
+            // 整轮完整音频：冲刷尾部并直接取流式已累积拼接好的整轮字节（零二次合成请求）
+            String fullAudio = ttsSession != null && streamCompleted ? ttsSession.finishAndGetFullAudio() : null;
+
             // 流意外结束或中断，回传已收集的内容
             if (onComplete != null) {
                 AIResponse lastConverted = lastRes != null ? adapter.convertToMaster(lastRes) : null;
 
-                // 整轮完整音频（供调用方入库，如塞进 assistant 消息 extension）
-                String fullAudio = ttsAble != null && streamCompleted ? ttsAble.fullAudioBase64() : null;
                 TranslateResult result = new TranslateResult(
                         adapter.getReasoning(),
                         adapter.getContent(),
@@ -263,10 +273,10 @@ public class ChatHttpHandler {
             // 结束/中断/超时都通知泵线程停止并尽力关闭底层流，Stream.close() 会取消订阅
             // 释放连接与 JDK HttpClient 的 Direct ByteBuffer
             stopPump(pumpStop, streamRef, pump);
-            // TTS 兜底收尾：正常收流已在最后一个 chunk（finished=true）冲刷过缓冲；
-            // 中断/异常/流早断路径靠它丢弃残留缓冲。幂等，无副作用
-            if (ttsAble != null) {
-                ttsAble.cancelTTS();
+            // TTS 兜底收尾：正常路径已在 finishAndGetFullAudio 排空；
+            // 中断/异常/流早断路径靠它立刻清空队列并打断在途合成。幂等，无副作用
+            if (ttsSession != null) {
+                ttsSession.cancel();
             }
             token.offCancel(wakeup);
             // 只有顶层注销注册表与线程上下文；子调用继承的是父令牌，动它会误伤父链路

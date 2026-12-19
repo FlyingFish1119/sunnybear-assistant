@@ -148,11 +148,24 @@ engine:
     timeout-s: 30
   tts:
     enable: true
+    provider: siliconflow
     base-url: https://api.siliconflow.cn/v1/audio/speech
     api-key: ${SILICONFLOW_API_KEY:}
     model: FunAudioLLM/CosyVoice2-0.5B
     voice: FunAudioLLM/CosyVoice2-0.5B:alex
     format: mp3
+    # 豆包 Seed-TTS 3.0 单向流式 HTTP 示例：
+    # provider: doubao
+    # base-url: https://voice.cn-beijing.volces.com
+    # api-key: ${VOLC_TTS_API_KEY:}
+    # model: doubao-seed-tts-3.0
+    # voice: multi_male_shenyeboke_v3_uranus_bigtts
+    # format: mp3
+    # language-code: zh
+    # sample-rate: 24000
+    # bit-rate: 160000
+    # fidelity-boost: false
+    # enable-inline-tag: true
   adapter-register:
     model-cache-ttl-minutes: 30
     register:

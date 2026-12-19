@@ -489,15 +489,49 @@ const SendArea = {
             }
         },
 
-        /** 常驻单 Audio 元素（非响应式），onended 驱动队列 FIFO */
+        /** 根据后端音频封装格式映射浏览器 MIME */
+        ttsMimeType: function (format) {
+            const f = (format || 'mp3').toLowerCase();
+            if (f === 'wav') return 'audio/wav';
+            if (f === 'opus' || f === 'ogg') return 'audio/ogg';
+            if (f === 'pcm') return 'audio/pcm';
+            return 'audio/mpeg';
+        },
+
+        /** 同步气泡 🔊 的当前播放态（仅重播整轮音频时记录 msg.id） */
+        setPlayingTtsMsgId: function (msgId) {
+            if (this.sessionStore && this.sessionStore.state) {
+                this.sessionStore.state.playingTtsMsgId = msgId || null;
+            }
+        },
+
+        /** 常驻单 Audio 元素（非响应式），onended / onerror 驱动队列 FIFO，坏帧跳过不卡死 */
         ensureTtsAudio: function () {
             if (!this._ttsAudio) {
-                this._ttsAudio = new Audio();
-                this._ttsAudio.onended = function () {
-                    this.ttsQueue.shift();
+                const el = new Audio();
+                el.onended = function () {
+                    if (this.ttsQueue.length > 0) {
+                        this.ttsQueue.shift();
+                    }
                     this.ttsPlaying = false;
+                    this.setPlayingTtsMsgId(null);
                     this.playNextTts();
                 }.bind(this);
+                el.onerror = function () {
+                    // clearTtsQueue 移除 src 时部分浏览器会触发空 src error，直接忽略
+                    if (!el.getAttribute('src')) {
+                        return;
+                    }
+                    console.warn('TTS 音频帧解码失败，跳过当前片段');
+                    el.removeAttribute('src');
+                    if (this.ttsQueue.length > 0) {
+                        this.ttsQueue.shift();
+                    }
+                    this.ttsPlaying = false;
+                    this.setPlayingTtsMsgId(null);
+                    this.playNextTts();
+                }.bind(this);
+                this._ttsAudio = el;
                 this._ttsRetryPending = false;
             }
             return this._ttsAudio;
@@ -507,6 +541,7 @@ const SendArea = {
         clearTtsQueue: function () {
             this.ttsQueue = [];
             this.ttsPlaying = false;
+            this.setPlayingTtsMsgId(null);
             if (this._ttsAudio) {
                 this._ttsAudio.pause();
                 this._ttsAudio.removeAttribute('src');
@@ -514,11 +549,14 @@ const SendArea = {
         },
 
         /** 逐句音频入队（###TTS_AUDIO### 帧到达）；未在播放时立即起播 */
-        enqueueTtsAudio: function (audioBase64) {
-            if (!audioBase64) {
+        enqueueTtsAudio: function (item) {
+            const payload = typeof item === 'string'
+                ? { audio: item, format: 'mp3' }
+                : (item && item.audio ? { audio: item.audio, format: item.format || 'mp3' } : null);
+            if (!payload) {
                 return;
             }
-            this.ttsQueue.push(audioBase64);
+            this.ttsQueue.push(payload);
             this.playNextTts();
         },
 
@@ -528,7 +566,8 @@ const SendArea = {
                 return;
             }
             this.ttsPlaying = true;
-            this.playAudioData(this.ttsQueue[0], 'audio/mpeg');
+            const head = this.ttsQueue[0];
+            this.playAudioData(head.audio, this.ttsMimeType(head.format));
         },
 
         /** 底层播放：base64 → data URI；被自动播放策略拦截时挂起，等下一次用户手势重试 */
@@ -540,7 +579,8 @@ const SendArea = {
                 p.catch(function () {
                     el.removeAttribute('src');
                     this.ttsPlaying = false;
-                    if (!this._ttsRetryPending) {
+                    this.setPlayingTtsMsgId(null);
+                    if (!this._ttsRetryPending && this.ttsQueue.length > 0) {
                         this._ttsRetryPending = true;
                         document.addEventListener('pointerdown', function () {
                             this._ttsRetryPending = false;
@@ -551,15 +591,22 @@ const SendArea = {
             }
         },
 
-        /** 消息气泡 🔊：重播整轮完整音频（extension.ttsAudio，历史/刷新后可用）。供父级通过 ref 调用 */
+        /** 消息气泡 🔊：重播/停止整轮完整音频（再次点击同一条即停止）。供父级通过 ref 调用 */
         playMessageAudio: function (msg) {
-            const tts = msg.extension && msg.extension.ttsAudio;
+            const tts = msg && msg.extension && msg.extension.ttsAudio;
             if (!tts || !tts.audio) {
                 return;
             }
+            const currentId = this.sessionStore && this.sessionStore.state
+                ? this.sessionStore.state.playingTtsMsgId : null;
+            if (msg.id && currentId === msg.id) {
+                this.clearTtsQueue();
+                return;
+            }
             this.clearTtsQueue();
-            const mime = tts.format === 'wav' ? 'audio/wav' : 'audio/mpeg';
-            this.playAudioData(tts.audio, mime);
+            this.ttsPlaying = true;
+            this.setPlayingTtsMsgId(msg.id || null);
+            this.playAudioData(tts.audio, this.ttsMimeType(tts.format));
         },
 
         /* ========== 长按发送键 3s：召唤/送走看板熊 ==========

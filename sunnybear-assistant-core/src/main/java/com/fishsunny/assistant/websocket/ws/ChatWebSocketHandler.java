@@ -28,7 +28,6 @@ import com.fishsunny.assistant.websocket.provider.ChatProvider;
 import com.fishsunny.assistant.websocket.provider.DefaultChatProviderFactory;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.collections4.CollectionUtils;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Component;
@@ -124,13 +123,17 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     protected final boolean replayMessage(String payload, SynchronizedWebSocketSession safeSession) throws Exception {
         if (payload.startsWith(ControlSign.SIGN_REQUIRE_REPLAY_MESSAGE)) {
             String sessionId = payload.substring(ControlSign.SIGN_REQUIRE_REPLAY_MESSAGE.length());
-            // 独占订阅会话总线：返回当前进行中一轮的缓存快照，之后的新消息实时广播到此连接
+            // 独占订阅会话总线：原子拿回当前轮是否仍在进行 + 缓存快照，之后的新消息实时广播到此连接。
             // 订阅身份统一用 delegate()（原始连接），与 ChatMessageRequestHandler 的订阅一致，
             // 避免包装器与原始连接同时出现在订阅集合导致同一条消息被推送两次
-            List<SessionMessageBus.Event> replayEvents = sessionMessageBus.subscribeExclusive(sessionId, safeSession.delegate());
-            if (CollectionUtils.isEmpty(replayEvents)) {
+            SessionMessageBus.SubscribeResult sub = sessionMessageBus.subscribeExclusive(sessionId, safeSession.delegate());
+            if (!sub.active()) {
+                // 对话已结束或未在进行：显式单播 SIGN_END，帮前端复位可能残留的流式/发送锁
+                // （例如用户切去别的会话期间本会话跑完了，错过了广播的 END 帧）
+                safeSession.sendMessage(new TextMessage(ControlSign.SIGN_END + sessionId));
                 return true;
             }
+            List<SessionMessageBus.Event> replayEvents = sub.events();
             log.info("会话 [{}] 订阅总线，回放 {} 条消息: {}", safeSession.getId(), replayEvents.size(), sessionId);
 
             // 交互信号（TOOL_ASK 工具确认 / TOOL_QUESTION 结构化提问）只重放"仍挂在服务端等用户应答"的那些：
@@ -139,6 +142,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             // 相对顺序——同一轮并行执行的其它工具无论在其前/其后发布事件都不影响判断，也不怕"已应答但轮次
             // 还没推进"的快照形态。已被应答/超时/清理的 ask/question 若再重放，会弹出已无实际作用的确认/提问框。
             // 其余普通事件帧照常重放，用于重建在途消息。
+            // 即使 replayEvents 为空（刚因落库 clearBuffer），只要 active=true 仍发 SIGN_REPLAY_MESSAGE，
+            // 让前端保持运行态、静待后续工具或下一轮推送。
             synchronized (safeSession.delegate()) {
                 safeSession.sendMessage(new TextMessage(ControlSign.SIGN_REPLAY_MESSAGE + sessionId));
                 for (int i = 0; i < replayEvents.size(); i++) {

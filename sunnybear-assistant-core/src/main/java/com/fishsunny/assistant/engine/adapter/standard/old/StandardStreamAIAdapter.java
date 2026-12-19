@@ -9,6 +9,7 @@ package com.fishsunny.assistant.engine.adapter.standard.old;
  */
 
 import com.fishsunny.assistant.engine.adapter.AIAdapterOption;
+import com.fishsunny.assistant.engine.adapter.HandleTTSAble;
 import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.project.ChatRequest;
@@ -30,7 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public class StandardStreamAIAdapter extends StandardBaseAIAdapter {
+public class StandardStreamAIAdapter extends StandardBaseAIAdapter implements HandleTTSAble {
 
     public StandardStreamAIAdapter(AIAdapterOption option) throws Exception {
         super(option);
@@ -112,6 +113,23 @@ public class StandardStreamAIAdapter extends StandardBaseAIAdapter {
         }
         StandardStreamAIResponse standardAIResponse = (StandardStreamAIResponse) response;
         return standardAIResponse.getChoices().length > 0 && standardAIResponse.getChoices()[0].getFinish_reason() != null;
+    }
+
+    @Override
+    public String extractTTSText(AIResponse targetChunk) {
+        if (!super.targetRespCls.equals(targetChunk.getClass())) {
+            throw new RuntimeException("Invalid response class: " + targetChunk.getClass().getName());
+        }
+        StandardStreamAIResponse standardAIResponse = (StandardStreamAIResponse) targetChunk;
+        StringBuilder sb = new StringBuilder();
+        for (StandardStreamChoice choice : standardAIResponse.getChoices()) {
+            if (choice.getDelta() instanceof StandardAssistantMessage assistantMessage
+                    && CollectionUtils.isEmpty(assistantMessage.getTool_calls())
+                    && StringUtils.hasText(assistantMessage.getContent())) {
+                sb.append(assistantMessage.getContent());
+            }
+        }
+        return sb.toString();
     }
 
     private final Map<String, StandardToolRequest> toolCallMap = new HashMap<>();

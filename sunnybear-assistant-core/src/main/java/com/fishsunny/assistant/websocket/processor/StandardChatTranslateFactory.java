@@ -120,7 +120,9 @@ public class StandardChatTranslateFactory {
             public void onTTSAudio(String audioBase64) {
                 try {
                     String frame = ControlSign.SIGN_TTS_AUDIO + objectMapper.writeValueAsString(
-                            Map.of("sessionId", chatSession.getId(), "audio", audioBase64));
+                            Map.of("sessionId", chatSession.getId(),
+                                    "audio", audioBase64,
+                                    "format", ttsSettings.getFormat()));
                     session.sendMessage(new TextMessage(frame));
                 } catch (Exception e) {
                     log.error("发送 TTS 音频帧失败: {}", e.getMessage());

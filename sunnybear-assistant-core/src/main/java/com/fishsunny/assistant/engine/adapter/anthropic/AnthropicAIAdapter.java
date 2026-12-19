@@ -1,6 +1,7 @@
 package com.fishsunny.assistant.engine.adapter.anthropic;
 
 import com.fishsunny.assistant.engine.adapter.AIAdapterOption;
+import com.fishsunny.assistant.engine.adapter.HandleTTSAble;
 import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.anthropic.AnthropicAIRequest;
@@ -23,7 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-public class AnthropicAIAdapter extends AnthropicBaseAIAdapter {
+public class AnthropicAIAdapter extends AnthropicBaseAIAdapter implements HandleTTSAble {
 
     public AnthropicAIAdapter(AIAdapterOption option) throws Exception {
         super(option);
@@ -95,6 +96,24 @@ public class AnthropicAIAdapter extends AnthropicBaseAIAdapter {
     @Override
     public boolean finished(AIResponse response) {
         return true;
+    }
+
+    @Override
+    public String extractTTSText(AIResponse targetChunk) {
+        if (!targetRespCls.equals(targetChunk.getClass())) {
+            throw new RuntimeException("Invalid response class: " + targetChunk.getClass().getName());
+        }
+        AnthropicAIResponse anthropicResponse = (AnthropicAIResponse) targetChunk;
+        if (CollectionUtils.isEmpty(anthropicResponse.getContent())) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (AnthropicContentBlock block : anthropicResponse.getContent()) {
+            if (block instanceof AnthropicTextContent textBlock && textBlock.getText() != null) {
+                sb.append(textBlock.getText());
+            }
+        }
+        return sb.toString();
     }
 
     private final List<ToolCall> toolCallCache = new ArrayList<>();

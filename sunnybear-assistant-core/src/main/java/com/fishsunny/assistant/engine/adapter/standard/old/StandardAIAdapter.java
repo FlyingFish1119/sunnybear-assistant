@@ -10,6 +10,7 @@ package com.fishsunny.assistant.engine.adapter.standard.old;
  */
 
 import com.fishsunny.assistant.engine.adapter.AIAdapterOption;
+import com.fishsunny.assistant.engine.adapter.HandleTTSAble;
 import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.project.ChatRequest;
@@ -23,11 +24,12 @@ import com.fishsunny.assistant.engine.protocol.standard.option.StandardAIThinkin
 import com.fishsunny.assistant.engine.protocol.standard.response.StandardChoice;
 import com.fishsunny.assistant.engine.protocol.standard.tools.request.StandardToolRequest;
 import org.springframework.util.CollectionUtils;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
 
-public class StandardAIAdapter extends StandardBaseAIAdapter {
+public class StandardAIAdapter extends StandardBaseAIAdapter implements HandleTTSAble {
 
     public StandardAIAdapter(AIAdapterOption option) throws Exception {
         super(option);
@@ -101,6 +103,22 @@ public class StandardAIAdapter extends StandardBaseAIAdapter {
     public boolean finished(AIResponse response) {
         // 非流式响应本身就是完整的，直接返回 true
         return true;
+    }
+
+    @Override
+    public String extractTTSText(AIResponse targetChunk) {
+        if (!super.targetRespCls.equals(targetChunk.getClass())) {
+            throw new RuntimeException("Invalid response class: " + targetChunk.getClass().getName());
+        }
+        StandardAIResponse standardAIResponse = (StandardAIResponse) targetChunk;
+        StringBuilder sb = new StringBuilder();
+        for (StandardChoice choice : standardAIResponse.getChoices()) {
+            if (choice.getMessage() instanceof StandardAssistantMessage assistantMessage
+                    && StringUtils.hasText(assistantMessage.getContent())) {
+                sb.append(assistantMessage.getContent());
+            }
+        }
+        return sb.toString();
     }
 
     /**

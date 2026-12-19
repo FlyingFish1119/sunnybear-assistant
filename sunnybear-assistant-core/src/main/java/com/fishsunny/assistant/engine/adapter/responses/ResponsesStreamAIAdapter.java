@@ -1,6 +1,7 @@
 package com.fishsunny.assistant.engine.adapter.responses;
 
 import com.fishsunny.assistant.engine.adapter.AIAdapterOption;
+import com.fishsunny.assistant.engine.adapter.HandleTTSAble;
 import com.fishsunny.assistant.engine.protocol.AIRequest;
 import com.fishsunny.assistant.engine.protocol.AIResponse;
 import com.fishsunny.assistant.engine.protocol.project.ChatRequest;
@@ -41,7 +42,10 @@ import java.util.Map;
  * @Project sunnybear-assistant-core
  * @Author FlyingFish-SunnyBear
  */
-public class ResponsesStreamAIAdapter extends ResponsesBaseAIAdapter {
+public class ResponsesStreamAIAdapter extends ResponsesBaseAIAdapter implements HandleTTSAble {
+
+    /** 已收到过文本增量帧；仅在网关只发 output_item.done 不发 delta 时兜底从 done 帧抽正文 */
+    private boolean ttsTextStreamed;
 
     /** 按 output_index 累积的工具调用，LinkedHashMap 保证 getToolCalls() 与输出顺序一致 */
     private final Map<Integer, ToolCallMeta> toolCalls = new LinkedHashMap<>();
@@ -93,6 +97,7 @@ public class ResponsesStreamAIAdapter extends ResponsesBaseAIAdapter {
         switch (type) {
             case ResponsesStreamEvent.TYPE_CREATED:
                 reset();
+                ttsTextStreamed = false;
                 return false;
 
             case ResponsesStreamEvent.TYPE_OUTPUT_ITEM_ADDED: {
@@ -185,6 +190,36 @@ public class ResponsesStreamAIAdapter extends ResponsesBaseAIAdapter {
                 log.debug("Responses SSE 未处理事件类型: {}", type);
                 return false;
         }
+    }
+
+    @Override
+    public String extractTTSText(AIResponse targetChunk) {
+        if (!super.targetRespCls.isAssignableFrom(targetChunk.getClass())) {
+            return null;
+        }
+        ResponsesStreamEvent event = (ResponsesStreamEvent) targetChunk;
+        String type = event.getType();
+        if (ResponsesStreamEvent.TYPE_OUTPUT_TEXT_DELTA.equals(type)) {
+            String delta = deltaText(event);
+            if (StringUtils.hasText(delta)) {
+                ttsTextStreamed = true;
+            }
+            return delta;
+        }
+        if (ResponsesStreamEvent.TYPE_OUTPUT_ITEM_DONE.equals(type) && !ttsTextStreamed) {
+            ResponsesItem item = event.getItem();
+            if (item != null && ResponsesItem.TYPE_MESSAGE.equals(item.getType()) && item.getContent() != null) {
+                StringBuilder sb = new StringBuilder();
+                for (ResponsesContentPart part : item.getContent()) {
+                    if (part != null && ResponsesContentPart.TYPE_OUTPUT_TEXT.equals(part.getType())
+                            && part.getText() != null) {
+                        sb.append(part.getText());
+                    }
+                }
+                return sb.toString();
+            }
+        }
+        return null;
     }
 
     /**

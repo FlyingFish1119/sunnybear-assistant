@@ -145,8 +145,9 @@ const MessageAreaAssistant = {
             </span>
             <span v-if="!ctx.actions.isHidden('assistant-play') && msg.extension && msg.extension.ttsAudio"
                   class="branch-switch-arrow"
+                  :style="isPlayingAudio ? { color: 'var(--primary-color, #409eff)', opacity: 1 } : null"
                   @click.stop="playMessageAudio()"
-                  title="播放语音回复">
+                  :title="isPlayingAudio ? '停止播放语音' : '播放语音回复'">
                 <i style="width: 14px; height: 14px" data-lucide="volume-2"></i>
             </span>
             <span v-if="!ctx.actions.isHidden('assistant-edit')" class="branch-switch-arrow"
@@ -183,6 +184,9 @@ const MessageAreaAssistant = {
         },
         requestState: function () {
             return this.sessionStore.requestState;
+        },
+        isPlayingAudio: function () {
+            return !!(this.msg && this.msg.id && this.sessionStore.state.playingTtsMsgId === this.msg.id);
         },
         busy: function () {
             return this.sessionStore.busy;
