@@ -19,8 +19,11 @@ public class ChatMessageRequestProvider {
 
     public static final ChatMessageRequestProvider DEFAULT = new ChatMessageRequestProvider()
             .setEnableProModel(() -> true)
-            .setSessionType(() -> "chat");
+            .setSessionType(() -> "chat")
+            .setUnreviewed(() -> false);
 
     private Supplier<Boolean> enableProModel;
     private Supplier<String> sessionType;
+    /** 仅服务端渠道覆写（如语音插件按配置决定），不从前端请求读取，防止提权 */
+    private Supplier<Boolean> unreviewed = () -> false;
 }

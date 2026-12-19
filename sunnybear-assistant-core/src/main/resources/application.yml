@@ -116,6 +116,65 @@ plug:
     processor:
       max-scheduler-attempts: 2
       scheduler-context-turns: 2
+  voice:
+    # 本地离线语音唤醒 + VAD + SenseVoice ASR + TTS 本机直播插件
+    # 本地 Windows 电脑改为 true 即可启用；云端/无声卡节点保持 false
+    enable: false
+    auto-start: true
+    # 语音新建的 temp 会话是否跳过危险工具审查（默认 false：触发危险工具时走口头确认并与网页端同步）
+    unreviewed: false
+    # 播报期间是否暂停收音（默认 false：信任硬件 AEC 麦克风或耳机，随时可语音喊停或插话）
+    mute-while-speaking: false
+    input-device: ""
+    output-device: ""
+    model-dir: E:/models/sherpa-onnx
+    num-threads: 2
+    sample-rate: 16000
+    keywords-score: 1.5
+    keywords-threshold: 0.25
+    trigger-cooldown-ms: 1200
+    vad-threshold: 0.5
+    vad-min-silence-duration: 1.2
+    vad-min-speech-duration: 0.25
+    vad-max-speech-duration: 30.0
+    listen-start-timeout-ms: 7000
+    listen-max-total-ms: 35000
+    confirm-listen-timeout-ms: 15000
+    confirm-max-retries: 2
+    # 平级多触发词配置：每条独立绑定动作 APPEND / NEW_SESSION / STOP
+    # tokens 为对应 KWS 模型 tokens.txt 的带声调拼音或英文音素，空格分隔
+    triggers:
+      - label: 张向阳
+        tokens: "zh āng x iàng y áng"
+        action: APPEND
+      - label: 嘿阳阳
+        tokens: "h ēi y áng y áng"
+        action: APPEND
+      - label: 开新对话
+        tokens: "k āi x īn d uì h uà"
+        action: NEW_SESSION
+      - label: 换个话题
+        tokens: "h uàn g è h uà t í"
+        action: NEW_SESSION
+      - label: 停下吧
+        tokens: "t íng x ià b a"
+        action: STOP
+      - label: 别说了
+        tokens: "b ié sh uō l e"
+        action: STOP
+    prompt: |
+      ## 附加规则：当前运行环境为本地语音对话
+
+      当前对话通过麦克风语音输入，你的回复会被直接朗读出来播放给对方听，而不是阅读网页长文。以下规则补充在前述人格设定之后，与篇幅和排版相关的部分以本节为准。
+
+      ### 一、格式：适合耳朵听的纯口语
+      1. 禁止使用 Markdown 符号（#、**、列表符号、表格、代码块、链接 URL），所有内容直接用自然口语说出。
+      2. 需要分点时用「第一」「第二」或「先说…再说…」自然衔接。
+
+      ### 二、篇幅：简洁直给
+      1. 优先用两三句清晰的话把结论说透，不要长篇大论念稿；对方想听细节会继续追问。
+      2. 若需要调用耗时工具（查网页、执行命令等），调用前可先简短应一声（例如「好，我帮你查一下」），避免长时间无声。
+      3. 如需向对方确认信息，直接用口语提问即可（本渠道无弹窗表单）。
 
 engine:
   tool:

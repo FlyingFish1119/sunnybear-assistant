@@ -102,7 +102,9 @@ public class CreateChatMessageRequestHandler extends ChatMessageRequestHandler {
             } else {
                 enablePro = false;
             }
-            chatSession = createChatSession(request, enablePro, resolvedSessionType);
+            boolean unreviewed = provider.getUnreviewed() != null
+                    && Boolean.TRUE.equals(provider.getUnreviewed().get());
+            chatSession = createChatSession(request, enablePro, resolvedSessionType, unreviewed);
             // 判中项目就顺手归入：会话带上 project_id 之后，下面挂项目文档那一步自然生效
             chatSession = attachJudgedProject(chatSession, projectTask);
         }
@@ -123,9 +125,10 @@ public class CreateChatMessageRequestHandler extends ChatMessageRequestHandler {
         return ChatMessageRequest.MODE_CREATE;
     }
 
-    private ChatSession createChatSession(ChatMessageRequest request, boolean enablePro, String sessionType) throws Exception {
+    private ChatSession createChatSession(ChatMessageRequest request, boolean enablePro, String sessionType, boolean unreviewed) throws Exception {
         ChatSession chatSession = new ChatSession("新会话");
         chatSession.setEnablePro(enablePro);
+        chatSession.setUnreviewed(unreviewed);
         if (StringUtils.hasText(sessionType)) {
             chatSession.setType(sessionType);
         }

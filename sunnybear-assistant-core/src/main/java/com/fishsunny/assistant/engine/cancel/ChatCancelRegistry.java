@@ -2,8 +2,11 @@ package com.fishsunny.assistant.engine.cancel;
 
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 /*
  * @Usage 会话级取消注册表 —— 把「停止」从 sessionId 映射到当前在途轮次的取消令牌。
@@ -21,6 +24,15 @@ public class ChatCancelRegistry {
 
     /** 会话 key → 当前在途轮次的取消令牌 */
     private final Map<String, ChatCancelToken> tokens = new ConcurrentHashMap<>();
+
+    /** 取消事件监听器（用于语音插件等非 WS 通道同步中止本机播音） */
+    private final List<Consumer<String>> cancelListeners = new CopyOnWriteArrayList<>();
+
+    public void addCancelListener(Consumer<String> listener) {
+        if (listener != null) {
+            cancelListeners.add(listener);
+        }
+    }
 
     /**
      * 开启一轮：注册并返回本轮的取消令牌。
@@ -47,6 +59,14 @@ public class ChatCancelRegistry {
 
     /** 取消该会话在途轮次。无在途轮次时静默返回 false（幂等，重复停止无害） */
     public boolean cancel(String key) {
+        if (key != null) {
+            for (Consumer<String> listener : cancelListeners) {
+                try {
+                    listener.accept(key);
+                } catch (Exception ignored) {
+                }
+            }
+        }
         ChatCancelToken token = key == null ? null : tokens.get(key);
         if (token == null) {
             return false;
