@@ -262,6 +262,8 @@
     <script src="components/nav-rail/shell-panel/shell-panel.js"></script>
     <!-- MCP 面板（单层抽屉）：管理 MCP Server 连接配置，保存后热生效 -->
     <script src="components/nav-rail/mcp-panel/mcp-panel.js"></script>
+    <!-- 扩展脚本面板（单层抽屉）：按目录分组快速 switch 启用/关闭扩展脚本 -->
+    <script src="components/nav-rail/extension-panel/extension-panel.js"></script>
     <!-- 定时任务面板（单层抽屉）：任务列表 + 就地展开执行会话 -->
     <script src="components/nav-rail/cron-panel/cron-panel.js"></script>
     <!-- 项目面板（单层抽屉）：项目列表 + 就地展开项目会话（新建/编辑也在面板内） -->
@@ -317,6 +319,8 @@
     <link rel="stylesheet" href="components/nav-rail/shell-panel/shell-panel.css"/>
     <!-- MCP 面板（单层抽屉） -->
     <link rel="stylesheet" href="components/nav-rail/mcp-panel/mcp-panel.css"/>
+    <!-- 扩展脚本面板（单层抽屉） -->
+    <link rel="stylesheet" href="components/nav-rail/extension-panel/extension-panel.css"/>
     <!-- 定时任务面板（单层抽屉） -->
     <link rel="stylesheet" href="components/nav-rail/cron-panel/cron-panel.css"/>
     <!-- 项目面板（单层抽屉） -->
@@ -693,6 +697,7 @@
     app.component('knowledge-panel', KnowledgePanel);
     app.component('shell-panel', ShellPanel);
     app.component('mcp-panel', McpPanel);
+    app.component('extension-panel', ExtensionPanel);
     app.component('cron-panel', CronPanel);
 
     // 导航轨面板 / 发送区右栏（模型切换）/ 顶栏 Agent Log 均由各组件文件在

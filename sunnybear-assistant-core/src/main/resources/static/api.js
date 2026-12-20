@@ -214,6 +214,10 @@ const API = (function () {
                 get: function () { return get('settings/extensionscript/get'); },
                 save: function (data) { return post('settings/extensionscript/save', data); }
             },
+            extensionScripts: {
+                list: function () { return get('settings/extension-scripts/list'); },
+                save: function (data) { return post('settings/extension-scripts/save', data); }
+            },
             toolkits: {
                 list: function () { return get('settings/tools/kits'); },
                 save: function (data) { return post('settings/toolkit/save', data); }

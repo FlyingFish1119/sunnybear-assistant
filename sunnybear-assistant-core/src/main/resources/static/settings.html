@@ -31,6 +31,7 @@
     <script src="components/settings/tool-settings/file-delete-settings/file-delete-settings.js"></script>
     <script src="components/settings/tool-settings/file-download-settings/file-download-settings.js"></script>
     <script src="components/settings/tool-settings/extension-script-settings/extension-script-settings.js"></script>
+    <script src="components/settings/extension-script-manage-settings/extension-script-manage-settings.js"></script>
     <script src="components/settings/tool-kit-settings/tool-kit-settings.js"></script>
     <script src="components/settings/tool-settings/view-caption-settings/view-caption-settings.js"></script>
     <script src="components/settings/tool-settings/web-reader-settings/web-reader-settings.js"></script>
@@ -301,6 +302,16 @@
             </div>
         </div>
 
+        <div class="settings-card">
+            <div class="settings-card-header">
+                <i data-lucide="puzzle" style="width:18px;height:18px"></i>
+                <span>扩展脚本管理</span>
+            </div>
+            <div class="settings-card-body">
+                <extension-script-manage-settings :scripts="extensionScripts" @saved="fetchAllSettings"></extension-script-manage-settings>
+            </div>
+        </div>
+
         <!-- ==================== 知识库 ==================== -->
         <div class="settings-section-title">知识库</div>
 
@@ -380,6 +391,7 @@ const app = Vue.createApp({
             knowledgeSettings: {},
             memorySettings: {},
             toolKits: [],
+            extensionScripts: [],
 
             // 是否用配置文件编辑器整块顶掉设置区（topbar 的「配置文件」按钮切换）
             showConfigEditor: false,
@@ -440,6 +452,7 @@ const app = Vue.createApp({
                 { key: 'knowledgeSettings', url: 'settings/knowledgesettings/get' },
                 { key: 'memorySettings', url: 'settings/memorysettings/get' },
                 { key: 'toolKits', url: 'settings/tools/kits' },
+                { key: 'extensionScripts', url: 'settings/extension-scripts/list' },
             ];
 
             const aiTypes = ['chat', 'chat_pro', 'operator', 'mission', 'task', 'cub'];
@@ -507,6 +520,7 @@ app.component('file-edit-settings', FileEditSettings);
 app.component('file-delete-settings', FileDeleteSettings);
 app.component('file-download-settings', FileDownloadSettings);
 app.component('extension-script-settings', ExtensionScriptSettings);
+app.component('extension-script-manage-settings', ExtensionScriptManageSettings);
 app.component('tool-kit-settings', ToolKitSettings);
 app.component('view-caption-settings', ViewCaptionSettings);
 app.component('web-reader-settings', WebReaderSettings);

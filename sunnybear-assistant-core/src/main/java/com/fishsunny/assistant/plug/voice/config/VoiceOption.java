@@ -29,6 +29,12 @@ public class VoiceOption {
     /** 语音新建 temp 会话是否跳过危险工具审查；默认 false（走口头确认 + 网页端同步） */
     private boolean unreviewed = false;
 
+    /** 是否主动关闭语音对话的模型思考模式；默认 false（跟随全局 ai_settings），设为 true 时强制将副本 thinking 置为 false */
+    private boolean disableThinking = false;
+
+    /** 语音新建会话是否允许自动切换 Pro 模型；默认 false（始终走普通 chat 模型，省去复杂度判定并降低延迟） */
+    private boolean enableProModel = false;
+
     /**
      * 播报期间是否暂停收音：
      * - false（默认）：信任设备硬件 AEC / 耳机，播报中随时可喊 STOP / APPEND / NEW_SESSION 打断；

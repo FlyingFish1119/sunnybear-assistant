@@ -9,6 +9,7 @@ package com.fishsunny.assistant.engine.tool.service.extension;
  */
 
 import com.fishsunny.assistant.engine.tool.ToolExecutor;
+import com.fishsunny.assistant.settings.ExtensionScriptSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,6 +44,12 @@ public class ExtensionScriptService {
 
     @Value("${engine.tool.extension.dir:tool-extension/}")
     private String extensionDir;
+
+    private final ExtensionScriptSettings extensionScriptSettings;
+
+    public ExtensionScriptService(ExtensionScriptSettings extensionScriptSettings) {
+        this.extensionScriptSettings = extensionScriptSettings;
+    }
 
     /** 脚本的展示标题：名称 + 类型，命令面板与回投文案共用同一套写法 */
     public static String scriptTitle(ExtensionScriptMeta script) {
@@ -106,10 +113,53 @@ public class ExtensionScriptService {
     }
 
     /**
-     * 获取所有可用的扩展脚本（每次调用都会重新扫描目录）。
+     * 获取所有扫描到的扩展脚本（每次调用都会重新扫描目录）。
      */
     public List<ExtensionScriptMeta> getAvailableScripts() {
         return scanScripts();
+    }
+
+    /**
+     * 判断指定脚本是否在启用白名单中（仅控制是否注入 AI 工具描述，不阻断显式调用）。
+     */
+    public boolean isEnabled(String name) {
+        return StringUtils.hasText(name) && extensionScriptSettings.getEnabled().contains(name);
+    }
+
+    /**
+     * 获取所有已启用（允许注入 AI 工具描述）的扩展脚本。
+     */
+    public List<ExtensionScriptMeta> getEnabledScripts() {
+        return getAvailableScripts().stream()
+                .filter(script -> isEnabled(script.getName()))
+                .toList();
+    }
+
+    /**
+     * 计算脚本相对于 extensionDir 的路径（统一使用 / 分隔）。
+     */
+    public String getScriptRelativePath(ExtensionScriptMeta script) {
+        if (script == null || !StringUtils.hasText(script.getFilePath())) {
+            return "";
+        }
+        try {
+            Path root = new File(extensionDir).toPath().toAbsolutePath().normalize();
+            Path file = new File(script.getFilePath()).toPath().toAbsolutePath().normalize();
+            if (file.startsWith(root)) {
+                return root.relativize(file).toString().replace('\\', '/');
+            }
+        } catch (Exception ignored) {
+        }
+        return new File(script.getFilePath()).getName();
+    }
+
+    /**
+     * 计算脚本所属的子目录分类名（根目录下的脚本返回空串）。
+     */
+    public String getScriptCategory(ExtensionScriptMeta script) {
+        String rel = getScriptRelativePath(script);
+        int idx = rel.lastIndexOf('/');
+        return idx > 0 ? rel.substring(0, idx) : "";
     }
 
     /**
@@ -131,14 +181,14 @@ public class ExtensionScriptService {
     }
 
     /**
-     * 构建用于注入到系统提示词中的脚本描述段落。
+     * 构建用于注入到系统提示词中的脚本描述段落（仅注入已启用的脚本）。
      *
-     * @return 格式化的脚本描述字符串，如果没有可用脚本则返回空字符串
+     * @return 格式化的脚本描述字符串，如果没有已启用脚本则返回提示文案
      */
     public String buildScriptSection() {
-        List<ExtensionScriptMeta> scripts = getAvailableScripts();
+        List<ExtensionScriptMeta> scripts = getEnabledScripts();
         if (scripts.isEmpty()) {
-            return "当前无可用脚本";
+            return "当前无已启用的扩展脚本。";
         }
 
         StringBuilder sb = new StringBuilder("\n[tool_extension_scripts]\n");

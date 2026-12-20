@@ -1,0 +1,56 @@
+name: netease-music
+description: 通过 orpheus:// 协议与系统媒体键控制 Windows 网易云音乐客户端（免登录搜索歌曲/歌单/专辑、按关键词或 ID 唤起播放、直接打开 orpheus:// 或网易云链接、切换上一首/下一首）
+type: powershell
+parameters:
+  - name: action
+    type: string
+    description: 操作类型：search（搜索）、play（按 ID 或关键词播放）、open（直接打开 orpheus:// 链接或网易云网页链接）、next（下一首）、prev（上一首）
+    required: true
+  - name: query
+    type: string
+    description: 搜索关键词（歌名、歌手、歌单名）
+    required: false
+  - name: id
+    type: string
+    description: 网易云资源 ID、网页分享链接或完整 orpheus:// 链接
+    required: false
+  - name: type
+    type: string
+    description: 资源类型：song（默认，单曲）、playlist（歌单）、album（专辑）、program（播客/电台节目）
+    required: false
+  - name: limit
+    type: string
+    description: search 操作返回的结果数量，默认 5（1-20）
+    required: false
+script: |
+  chcp 65001 > $null
+  $OutputEncoding = [System.Text.Encoding]::UTF8
+  $py = "E:\project\sunnybear-assistant\sunnybear-assistant-core\tool-extension\music\netease_music.py"
+  if (-not (Test-Path $py)) {
+    Write-Host "找不到脚本: $py"
+    exit 1
+  }
+  $action = @'
+  {{action}}
+  '@.Trim()
+  $query = @'
+  {{query}}
+  '@.Trim()
+  $id = @'
+  {{id}}
+  '@.Trim()
+  $type = @'
+  {{type}}
+  '@.Trim()
+  $limit = @'
+  {{limit}}
+  '@.Trim()
+
+  $argv = @("--action", $action)
+  if ($query) { $argv += @("--query", $query) }
+  if ($id)    { $argv += @("--id", $id) }
+  if ($type)  { $argv += @("--type", $type) }
+  if ($limit) { $argv += @("--limit", $limit) }
+
+  & python $py @argv 2>&1
+  exit $LASTEXITCODE

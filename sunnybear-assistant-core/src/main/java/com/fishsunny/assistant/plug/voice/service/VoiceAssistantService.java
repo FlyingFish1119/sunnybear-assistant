@@ -147,8 +147,8 @@ public class VoiceAssistantService {
         t.setDaemon(true);
         this.micThread = t;
         t.start();
-        log.info("本地语音助手已启动，进入常驻监听（muteWhileSpeaking={}, unreviewed={}）",
-                option.isMuteWhileSpeaking(), option.isUnreviewed());
+        log.info("本地语音助手已启动，进入常驻监听（muteWhileSpeaking={}, unreviewed={}, disableThinking={}, enableProModel={}）",
+                option.isMuteWhileSpeaking(), option.isUnreviewed(), option.isDisableThinking(), option.isEnableProModel());
     }
 
     /**
@@ -226,6 +226,8 @@ public class VoiceAssistantService {
         info.put("state", state.get().name());
         info.put("activeSessionId", chatProxy.getActiveSessionId());
         info.put("unreviewed", option.isUnreviewed());
+        info.put("disableThinking", option.isDisableThinking());
+        info.put("enableProModel", option.isEnableProModel());
         info.put("muteWhileSpeaking", option.isMuteWhileSpeaking());
         info.put("lastTrigger", lastTriggerLabel);
         info.put("lastRecognizedText", lastRecognizedText);

@@ -123,6 +123,10 @@ plug:
     auto-start: true
     # 语音新建的 temp 会话是否跳过危险工具审查（默认 false：触发危险工具时走口头确认并与网页端同步）
     unreviewed: false
+    # 是否主动关闭语音对话的模型思考模式（默认 false：跟随全局 ai_settings；设为 true 强制关闭以降低延迟）
+    disable-thinking: false
+    # 语音新建会话是否允许自动切换 Pro 模型（默认 false：始终走普通 chat 模型，省去复杂度判定）
+    enable-pro-model: false
     # 播报期间是否暂停收音（默认 false：信任硬件 AEC 麦克风或耳机，随时可语音喊停或插话）
     mute-while-speaking: false
     input-device: ""

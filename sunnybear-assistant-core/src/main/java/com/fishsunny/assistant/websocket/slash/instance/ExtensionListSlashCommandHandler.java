@@ -51,12 +51,18 @@ public class ExtensionListSlashCommandHandler extends SlashCommandHandler {
             return;
         }
 
+        long enabledCount = scripts.stream()
+                .filter(s -> extensionScriptService.isEnabled(s.getName()))
+                .count();
+
         StringBuilder sb = new StringBuilder();
-        sb.append("## 🧩 当前扩展脚本（共 ").append(scripts.size()).append(" 个）\n");
+        sb.append("## 🧩 当前扩展脚本（共 ").append(scripts.size()).append(" 个，已启用 ").append(enabledCount).append(" 个）\n");
 
         for (int i = 0; i < scripts.size(); i++) {
             ExtensionScriptMeta script = scripts.get(i);
-            sb.append("\n### ").append(i + 1).append(". `").append(script.getName()).append("`\n");
+            boolean enabled = extensionScriptService.isEnabled(script.getName());
+            sb.append("\n### ").append(i + 1).append(". `").append(script.getName()).append("` ")
+                    .append(enabled ? "（已启用）" : "（未启用）").append("\n");
             if (StringUtils.hasText(script.getDescription())) {
                 sb.append("> ").append(script.getDescription()).append("\n");
             }
