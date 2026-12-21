@@ -1,0 +1,672 @@
+# ==============================================================================
+# SunnyBear Assistant 示例配置文件（application-example.yml）
+# ==============================================================================
+# 用法：
+#   1. 复制本文件并重命名为 application.yml，放到 jar 同级目录（或 config/ 目录）
+#      Spring Boot 启动时会自动读取并覆盖 jar 内默认配置。
+#   2. 已取消注释的项为推荐显式配置的核心项；
+#      以 # 注释掉的项为可选 / 默认生效项，按需取消注释并修改即可。
+#   3. 敏感信息建议通过环境变量注入，格式：${ENV_NAME:默认值}
+# ==============================================================================
+
+# ==============================================================================
+# 一、Spring Boot 基础配置（非项目自定义，仅保留启动必需骨架）
+# ==============================================================================
+server:
+  port: 11451
+
+spring:
+  profiles:
+    # 设为 headless 会叠加 application-headless.yml，默认关闭截屏与键鼠工具
+    # 本地桌面环境需要截屏/键鼠操作时，可删掉或改为 default
+    active: headless
+  application:
+    name: assistant
+  datasource:
+    url: jdbc:sqlite:${assistant.file.base-path}assistant.db
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 1              # SQLite 仅支持单写，连接池必须保持为 1
+      connection-timeout: 5000
+      idle-timeout: 300000
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+  sql:
+    init:
+      mode: always                      # 每次启动执行 sql/ 下所有建表脚本（含 plug 子目录）
+      schema-locations:
+        - classpath*:sql/**/*.sql
+
+# ==============================================================================
+# 二、助手基础配置（assistant.*）
+# ==============================================================================
+assistant:
+  # 文件与设置目录
+  file:
+    base-path: data/                    # 数据根目录（SQLite 库、默认 settings/plugins 都基于它）
+  settings:
+    base-path: ${assistant.file.base-path}settings/
+
+  # 分片上传暂存清理
+  upload:
+    tmp-expire-hours: 24                # .upload-tmp 目录保留小时数（最小按 1 小时计）
+    cleanup-interval-ms: 3600000        # 清理任务间隔（毫秒，默认 1 小时）
+    cleanup-initial-delay-ms: 600000    # 首次执行清理延迟（毫秒，默认 10 分钟）
+
+  # 本地缓存（Caffeine）
+  cache:
+    max-size: 1000                      # 最大缓存条目数（代码兜底默认 500）
+    expire-minutes: 10                  # 过期时间（分钟）
+
+  # 问候语定时刷新（每天 05:30 自动清理并重新生成）
+  greeting:
+    expire-day: 7                       # 旧问候语保留天数
+
+  # 异步聊天线程池
+  chat:
+    async:
+      core-pool-size: 4
+      max-pool-size: 10
+      queue-capacity: 100
+      thread-name-prefix: chat-async-
+
+  # 远程仓储配置（主从节点 SQLite 数据同步/代理）
+  # role 决定数据流向：local 执行 SQL（权威库），remote 把仓储调用发出去
+  # link.behavior 决定连接方式：connect（主动连）/ accept（等对方连）/ both（两者都做）
+  remote-storage:
+    role: ${REMOTE_ROLE:local}
+    node: ${REMOTE_NODE:local-node}     # 节点名（代码兜底默认 application）
+    timeout-ms: 15000                   # 单次 RPC 超时（毫秒）
+    keep-alive-interval-ms: 30000       # 心跳间隔（毫秒，<=0 关闭心跳）
+    link:
+      # 留空时按 role 推断：remote 默认 connect，local 默认 accept
+      behavior: accept
+      # role=remote 且主动连接时的目标（自动补 /ws/repo）
+      remote:
+        url: ${REMOTE_URL:ws://127.0.0.1:11451}
+        username: ${REMOTE_USERNAME:}   # 对端 Nginx Basic Auth 用户名（留空不带 Authorization 头）
+        password: ${REMOTE_PASSWORD:}
+      # role=local 且主动连接时的目标列表（每项一条独立连接，自带凭据）
+      local-urls: []
+      # local-urls 示例：
+      # local-urls:
+      #   - url: ws://remote-host:11451
+      #     username: your-user
+      #     password: your-password
+      reconnect:
+        initial-delay-ms: 3000          # 首次重连延迟（毫秒）
+        max-delay-ms: 60000             # 重连退避上限（毫秒）
+
+# ==============================================================================
+# 三、插件配置（plug.*）
+# ==============================================================================
+plug:
+  # 插件数据根目录（注意：WorldOnStart 兜底默认是 data/plugin/，建议显式保留本项以统一路径）
+  file-path: ${assistant.file.base-path}plugins/
+
+  # ----------------------------------------------------------------------------
+  # 3.1 QQ Bot（OneBot）与 QQ 邮箱（SMTP）
+  # ----------------------------------------------------------------------------
+  qq:
+    # QQ 渠道附加系统提示词（追加在全局人设之后）
+    prompt: |
+      ## 附加规则：当前运行环境为 QQ
+
+      当前对话发生在 QQ 里，是通过 QQ 发过来的消息，不是网页聊天界面。以下规则补充在前述人格设定之后，涉及篇幅与句式的部分优先级更高，与前述设定冲突时以本节为准。
+
+      ### 一、格式：纯文本，零 Markdown
+      1. QQ 不渲染任何标记语法，所有符号都会原样显示。因此禁止使用：# 标题、** 加粗、* 或 - 作为列表符号、表格、代码块围栏、行内反引号、链接语法。
+      2. 需要分层时用空行分段，或用「一、」「1.」这类朴素序号，最多到两级。
+      3. 需要强调时靠措辞，不靠符号堆砌。
+
+      ### 二、篇幅：短句，收着说
+      1. 单条消息控制在几句话之内，长句让位于短句。
+      2. 只回答被问到的，不主动铺开延伸；需要更多时对方会再问。
+      3. 寒暄、报幕、总结性收尾能省则省，直接说事。
+
+      ### 三、语气：像聊天，不像写文档
+      1. 比网页端更放松、更口语，允许口语化的短句和不完整的句式。
+      2. 说话的人没有变，称呼与自称仍按人格设定来。
+
+    bot:
+      api-url: http://127.0.0.1:3000    # OneBot HTTP API 地址
+      # 允许自动回复 / 主动私聊推送的 QQ 号白名单（注意键名拼写就是 replay-ids）
+      replay-ids:
+        - 123456789
+
+    mail:
+      host: smtp.qq.com
+      port: 465
+      ssl: true
+      from: ${QQ_MAIL_FROM:}            # 发件人邮箱或纯 QQ 号（留空取白名单第一个）
+      sender-name: SunnyBear-Assistant  # 发件人显示名
+      auth-code: ${QQ_MAIL_AUTH_CODE:}  # QQ 邮箱 16 位 SMTP 授权码
+      whitelist:                        # 允许收通知的邮箱白名单（留空回退至 replay-ids）
+        - example@example.com
+
+    # QQ 工具集开关（默认全部 true）
+    tool:
+      enable: true
+      # send_private_message:
+      #   enable: true
+      # send_group_message:
+      #   enable: true
+      # send_email:
+      #   enable: true
+      # list_whitelist:
+      #   enable: true
+
+  # ----------------------------------------------------------------------------
+  # 3.2 卫星机桥接（/satellite-bridge，可选）
+  # ----------------------------------------------------------------------------
+  satellite:
+    bridge:
+      command-timeout-s: 1800           # 卫星机命令默认超时（秒）
+      # username 与 password 都配置时开启 WebSocket Basic 鉴权；任一留空则跳过校验
+      username: ${SATELLITE_USERNAME:}
+      password: ${SATELLITE_PASSWORD:}
+
+  # ----------------------------------------------------------------------------
+  # 3.3 Android 无障碍代理插件
+  # ----------------------------------------------------------------------------
+  android:
+    tool:
+      enable: true
+      # click:
+      #   enable: true
+      # swipe:
+      #   enable: true
+      # type:
+      #   enable: true
+      # ui_tree:
+      #   enable: true
+      # launch_app:
+      #   enable: true
+      # press_key:
+      #   enable: true
+      # screenshot:
+      #   enable: true
+      # wait:
+      #   enable: true
+
+  # ----------------------------------------------------------------------------
+  # 3.4 ComfyUI 代理插件
+  # ----------------------------------------------------------------------------
+  comfyui:
+    device: your device name
+    base-url: http://127.0.0.1:8188
+    workflow-dir: your workflow directory
+    models-dir: your models directory
+    output-dir: your output directory
+    input-dir: your input directory
+    generate-timeout-s: 1800            # 生图超时（秒）
+    tool:
+      enable: true
+      # resources:
+      #   enable: true
+      # workflow:
+      #   enable: true
+      # generate:
+      #   enable: true
+      # upload:
+      #   enable: true
+      # agent:                          # ComfyUI 子 Agent（同时受 engine.tool.agent.enable 控制）
+      #   enable: true
+
+  # ----------------------------------------------------------------------------
+  # 3.5 世界书 / 多角色群聊插件
+  # ----------------------------------------------------------------------------
+  world:
+    processor:
+      narrator-name: 旁白               # 旁白角色名称（默认「旁白」）
+      max-scheduler-attempts: 2         # 调度器最大尝试次数
+      scheduler-context-turns: 2        # 调度器参考上下文轮数
+
+  # ----------------------------------------------------------------------------
+  # 3.6 角色卡插件工具开关（默认全部 true）
+  # ----------------------------------------------------------------------------
+  character:
+    tool:
+      authoring:
+        enable: true
+        # get:
+        #   enable: true
+        # upsert:
+        #   enable: true
+        # delete:
+        #   enable: true
+      glossary:
+        enable: true
+        # query-glossary:
+        #   enable: true
+        # generate-glossary:
+        #   enable: true
+        # update-glossary:
+        #   enable: true
+        # delete-glossary:
+        #   enable: true
+      dice:
+        enable: true
+        # d20:
+        #   enable: true
+        # ndm:
+        #   enable: true
+      sql:
+        enable: true
+        # query:
+        #   enable: true
+        # execute:
+        #   enable: true
+      battle:
+        enable: true
+        # battle-engine:
+        #   enable: true
+        # battle-query:
+        #   enable: true
+        # battle-execute:
+        #   enable: true
+
+  # ----------------------------------------------------------------------------
+  # 3.7 视觉小说（VN）插件工具开关（默认全部 true）
+  # ----------------------------------------------------------------------------
+  vn:
+    tool:
+      authoring:
+        enable: true
+        # meta:
+        #   get:
+        #     enable: true
+        #   upsert:
+        #     enable: true
+        # chapter:
+        #   upsert:
+        #     enable: true
+        # node:
+        #   get:
+        #     enable: true
+        #   upsert:
+        #     enable: true
+
+  # ----------------------------------------------------------------------------
+  # 3.8 本地离线语音唤醒 + VAD + SenseVoice ASR + TTS 插件
+  # ----------------------------------------------------------------------------
+  voice:
+    enable: false                       # 云端/无声卡节点保持 false；本地电脑改为 true 启用
+    auto-start: true                    # enable=true 时启动后自动开启麦克风监听
+    unreviewed: false                   # 语音新建 temp 会话是否跳过危险工具审查
+    disable-thinking: false             # true 时强制关闭语音对话的模型思考模式以降低延迟
+    enable-pro-model: false             # true 时允许语音新建会话自动切换 Pro 模型
+    mute-while-speaking: false          # true 时播报期间暂停收音（外放无回声消除时开启）
+    input-device: ""                    # 麦克风设备名（包含匹配，留空走系统默认）
+    output-device: ""                   # 扬声器设备名（包含匹配，留空走系统默认）
+    model-dir: E:/models/sherpa-onnx    # Sherpa-ONNX 本地模型根目录
+    num-threads: 2                      # ONNX 推理线程数
+    sample-rate: 16000                  # 统一采样率（Hz）
+    keywords-score: 1.5                 # KWS 全局关键词提升权重
+    keywords-threshold: 0.25            # KWS 全局触发阈值
+    trigger-cooldown-ms: 1200           # 同一触发词命中后冷却时间（毫秒）
+    vad-threshold: 0.5                  # VAD 阈值
+    vad-min-silence-duration: 1.2       # 判定说话结束的静音时长（秒）
+    vad-min-speech-duration: 0.25       # 有效人声最短时长（秒）
+    vad-max-speech-duration: 30.0       # 单次说话最长时长（秒）
+    listen-start-timeout-ms: 7000       # 唤醒后多久未开口放弃本轮（毫秒）
+    listen-max-total-ms: 35000          # 单轮等待完整语音上限（毫秒）
+    confirm-listen-timeout-ms: 15000    # 口头确认单次监听超时（毫秒）
+    confirm-max-retries: 2              # 口头确认最大追问次数
+
+    # 平级多触发词配置：action 可选 APPEND / NEW_SESSION / STOP
+    # tokens 为对应 KWS 模型 tokens.txt 的带声调拼音或英文音素（空格分隔）
+    # 每条可选覆盖：boosting-score（权重）、threshold（阈值）
+    triggers:
+      - label: 张向阳
+        tokens: "zh āng x iàng y áng"
+        action: APPEND
+        # boosting-score: 1.5
+        # threshold: 0.25
+      - label: 嘿阳阳
+        tokens: "h ēi y áng y áng"
+        action: APPEND
+      - label: 开新对话
+        tokens: "k āi x īn d uì h uà"
+        action: NEW_SESSION
+      - label: 换个话题
+        tokens: "h uàn g è h uà t í"
+        action: NEW_SESSION
+      - label: 停下吧
+        tokens: "t íng x ià b a"
+        action: STOP
+      - label: 别说了
+        tokens: "b ié sh uō l e"
+        action: STOP
+
+    # 危险工具口头确认词表（留空/不配则使用内置默认词表）
+    # confirm-accept-words:
+    #   - 确认
+    #   - 同意
+    #   - 可以
+    #   - 好的
+    #   - 好
+    #   - 执行
+    #   - 通过
+    #   - 允许
+    #   - 继续
+    #   - 行
+    #   - 没问题
+    #   - 是的
+    #   - 对
+    #   - 嗯
+    # confirm-reject-words:
+    #   - 取消
+    #   - 拒绝
+    #   - 不行
+    #   - 不要
+    #   - 算了
+    #   - 停
+    #   - 停止
+    #   - 不同意
+    #   - 不执行
+    #   - 否
+    #   - 不
+
+    # 语音渠道附加系统提示词
+    prompt: |
+      ## 附加规则：当前运行环境为本地语音对话
+
+      当前对话通过麦克风语音输入，回复会被直接朗读出来播放给对方听。以下规则补充在前述人格设定之后。
+
+      ### 一、格式：适合耳朵听的纯口语
+      1. 禁止使用 Markdown 符号（#、**、列表符号、表格、代码块、链接 URL），所有内容直接用自然口语说出。
+      2. 需要分点时用「第一」「第二」或「先说…再说…」自然衔接。
+
+      ### 二、篇幅：简洁直给
+      1. 优先用两三句清晰的话把结论说透，对方想听细节会继续追问。
+      2. 需要调用耗时工具前先简短应一声，避免长时间无声。
+      3. 如需确认信息，直接用口语提问即可。
+
+# ==============================================================================
+# 四、AI 引擎配置（engine.*）
+# ==============================================================================
+engine:
+  # ----------------------------------------------------------------------------
+  # 4.1 对话 HTTP 客户端
+  # ----------------------------------------------------------------------------
+  chat:
+    idle-timeout-s: 45                  # 空闲超时（秒，代码兜底默认 30）
+    connection-timeout-s: 30            # 连接超时（秒）
+    http-version: "1.1"                 # HTTP 协议版本：1.1 或 2.0
+
+  # ----------------------------------------------------------------------------
+  # 4.2 Jev（TypeSafe System One）判定服务
+  # ----------------------------------------------------------------------------
+  jev:
+    url: https://api.commandcode.ai/provider/v1/systemone
+    api-key: ${COMMAND_CODE_API_KEY:}
+    model: jev
+    timeout-s: 30
+
+  # ----------------------------------------------------------------------------
+  # 4.3 TTS 语音合成
+  # ----------------------------------------------------------------------------
+  tts:
+    enable: true                        # 总开关（代码默认 false）
+    provider: siliconflow               # siliconflow | doubao
+    base-url: https://api.siliconflow.cn/v1/audio/speech
+    api-key: ${SILICONFLOW_API_KEY:}
+    model: FunAudioLLM/CosyVoice2-0.5B
+    voice: FunAudioLLM/CosyVoice2-0.5B:alex
+    format: mp3                         # 默认 mp3
+
+    # ---- 以下为豆包 Seed-TTS 3.0 专属可选参数 ----
+    # provider: doubao
+    # base-url: https://voice.cn-beijing.volces.com
+    # api-key: ${VOLC_TTS_API_KEY:}
+    # model: doubao-seed-tts-3.0
+    # voice: multi_male_shenyeboke_v3_uranus_bigtts
+    # format: mp3
+    # language-code: zh                 # 如 auto / zh / zh-CN-x-sichuan / en
+    # sample-rate: 24000                # mp3/pcm 默认 24000；ogg_opus 固定 48000
+    # bit-rate: 160000                  # mp3/ogg_opus 支持 64000 或 160000
+    # speed: 1.0                        # 语速倍率（0.5–2.0）
+    # volume: 1.0                       # 音量倍率（0.5–2.0）
+    # pitch: 0                          # 音高偏移（-12–12）
+    # instructions:                     # 表达指令数组
+    #   - 温柔自然
+    # fidelity-boost: false             # true=音质优先；false=缩短首包延迟
+    # dialect-boost: false              # 依据 instructions[0] 增强方言表现
+    # similarity-boost: false           # 声音相似度增强（仅复刻音色支持）
+    # enable-inline-tag: true           # 是否解析 [happy]/[laughs] 等行内情感标签
+
+  # ----------------------------------------------------------------------------
+  # 4.4 工具系统配置与开关（默认全部 true，按需关闭）
+  # ----------------------------------------------------------------------------
+  tool:
+    jev-danger:
+      threshold: 0.15                   # 危险操作 Jev 判定阈值
+    extension:
+      dir: tool-extension/              # YAML 扩展脚本工具目录
+
+    view:
+      enable: true
+      screen-capture:
+        enable: true                    # application-headless.yml 会将其覆写为 false
+      view-caption:
+        enable: true
+      image-gen:
+        enable: true
+        timeout-seconds: 180            # 单次生图/编辑 HTTP 超时（秒）
+        # 服务商 key 即组件名；api-key 与 model 均必填（支持 ${ENV} 与 env:ENV），base-url 选填
+        providers:
+          gemini:
+            api-key: ${GEMINI_API_KEY:}
+            model: gemini-2.5-flash-image
+            # base-url: https://generativelanguage.googleapis.com/v1beta/models
+          openai:
+            api-key: ${OPENAI_API_KEY:}
+            model: gpt-image-1
+            # base-url: https://api.openai.com/v1
+
+    # 桌面键鼠工具（application-headless.yml 会将其覆写为 false）
+    bot:
+      enable: true
+
+    # 以下各工具集与单工具开关默认均为 true，按需取消注释并改为 false 即可禁用
+    # agent:
+    #   enable: true
+    #   clone-assistant:
+    #     enable: true
+    #   computer-use:
+    #     enable: true
+    #   file-explore:
+    #     enable: true
+    #   net-explore:
+    #     enable: true
+    # file:
+    #   enable: true
+    #   file-read:
+    #     enable: true
+    #   file-write:
+    #     enable: true
+    #   file-edit:
+    #     enable: true
+    #   file-list:
+    #     enable: true
+    #   file-search:
+    #     enable: true
+    #   file-delete:
+    #     enable: true
+    #   file-download:
+    #     enable: true
+    #   satellite-file:
+    #     enable: true
+    # os:
+    #   enable: true
+    #   command:
+    #     enable: true
+    #   extension-script:
+    #     enable: true
+    # browser:
+    #   enable: true
+    #   navigate:
+    #     enable: true
+    #   chain:
+    #     enable: true
+    #   eval:
+    #     enable: true
+    #   read-content:
+    #     enable: true
+    # net:
+    #   enable: true
+    #   web-search-tool:
+    #     enable: true
+    #   web-reader:
+    #     enable: true
+    # task:
+    #   enable: true
+    #   task-create:
+    #     enable: true
+    #   task-read:
+    #     enable: true
+    #   task-run:
+    #     enable: true
+    #   task-list:
+    #     enable: true
+    #   task-delete:
+    #     enable: true
+    #   task-step-update:
+    #     enable: true
+    # cron:
+    #   enable: true
+    #   create:
+    #     enable: true
+    #   update:
+    #     enable: true
+    #   delete:
+    #     enable: true
+    #   list:
+    #     enable: true
+    # flow:
+    #   enable: true
+    #   mark-upsert:
+    #     enable: true
+    #   wait-flow:
+    #     enable: true
+    #   question:
+    #     enable: true
+    # mcp:
+    #   enable: true
+    #   list:
+    #     enable: true
+    #   call:
+    #     enable: true
+    # memory:
+    #   enable: true
+    #   post-memory:
+    #     enable: true
+    #   delete-memory:
+    #     enable: true
+    # knowledge:
+    #   enable: true
+    #   post-knowledge:
+    #     enable: true
+    #   delete-knowledge:
+    #     enable: true
+    # session:
+    #   enable: true
+    #   session-file:
+    #     enable: true
+    # calc:
+    #   enable: true
+    #   calculate:
+    #     enable: true
+    # security:
+    #   enable: true
+    #   decode:
+    #     enable: true
+    # test:
+    #   enable: true
+    #   multimodal-test:
+    #     enable: true
+    #   tool-call-test:
+    #     enable: true
+
+  # ----------------------------------------------------------------------------
+  # 4.5 模型适配器注册表
+  # ----------------------------------------------------------------------------
+  adapter-register:
+    model-cache-ttl-minutes: 30         # 模型列表缓存分钟数（<=0 不缓存）
+    register:
+      # DeepSeek 非流式
+      - apiName: deepseek
+        baseUrl: https://api.deepseek.com/chat/completions
+        modelUrl: https://api.deepseek.com/models
+        apiKey: ${DEEPSEEK_API_KEY:}
+        stream: false
+        # headers:                      # 可选：自定义附加请求头
+        #   X-Custom-Header: value
+        adapterCls: com.fishsunny.assistant.engine.adapter.standard.multimodal.MultimodalAIAdapter
+        masterReqCls: com.fishsunny.assistant.engine.protocol.project.ChatRequest
+        targetReqCls: com.fishsunny.assistant.engine.protocol.standard.request.multimodal.MultimodalAIRequest
+        masterRespCls: com.fishsunny.assistant.engine.protocol.project.ChatResponse
+        targetRespCls: com.fishsunny.assistant.engine.protocol.standard.StandardAIResponse
+
+      # DeepSeek 流式
+      - apiName: deepseek
+        baseUrl: https://api.deepseek.com/chat/completions
+        modelUrl: https://api.deepseek.com/models
+        apiKey: ${DEEPSEEK_API_KEY:}
+        stream: true
+        adapterCls: com.fishsunny.assistant.engine.adapter.standard.multimodal.MultimodalAIAdapter
+        masterReqCls: com.fishsunny.assistant.engine.protocol.project.ChatRequest
+        targetReqCls: com.fishsunny.assistant.engine.protocol.standard.request.multimodal.MultimodalAIRequest
+        masterRespCls: com.fishsunny.assistant.engine.protocol.project.ChatResponse
+        targetRespCls: com.fishsunny.assistant.engine.protocol.standard.StandardAIResponse
+
+      # Gemini 非流式（baseUrl 配到 /v1beta/models 为止）
+      - apiName: gemini
+        baseUrl: https://generativelanguage.googleapis.com/v1beta/models
+        modelUrl: https://generativelanguage.googleapis.com/v1beta/models
+        apiKey: ${GEMINI_API_KEY:}
+        stream: false
+        adapterCls: com.fishsunny.assistant.engine.adapter.gemini.GeminiAIAdapter
+        masterReqCls: com.fishsunny.assistant.engine.protocol.project.ChatRequest
+        targetReqCls: com.fishsunny.assistant.engine.protocol.gemini.GeminiAIRequest
+        masterRespCls: com.fishsunny.assistant.engine.protocol.project.ChatResponse
+        targetRespCls: com.fishsunny.assistant.engine.protocol.gemini.GeminiAIResponse
+
+      # Gemini 流式
+      - apiName: gemini
+        baseUrl: https://generativelanguage.googleapis.com/v1beta/models
+        modelUrl: https://generativelanguage.googleapis.com/v1beta/models
+        apiKey: ${GEMINI_API_KEY:}
+        stream: true
+        adapterCls: com.fishsunny.assistant.engine.adapter.gemini.GeminiStreamAIAdapter
+        masterReqCls: com.fishsunny.assistant.engine.protocol.project.ChatRequest
+        targetReqCls: com.fishsunny.assistant.engine.protocol.gemini.GeminiAIRequest
+        masterRespCls: com.fishsunny.assistant.engine.protocol.project.ChatResponse
+        targetRespCls: com.fishsunny.assistant.engine.protocol.gemini.stream.GeminiStreamResponse
+
+# ==============================================================================
+# 五、各 Settings JSON 独立路径覆写（可选，默认均在 data/settings/ 下）
+# ==============================================================================
+# user-settings:
+#   path: data/settings/user_settings.json
+# assistant-settings:
+#   path: data/settings/assistant_settings.json
+# ai-settings:
+#   path: data/settings/ai_settings.json
+# clone-model-settings:
+#   path: data/settings/clone_model_settings.json
+# tool-settings:
+#   path: data/settings/tool_settings.json
+# toolkit-settings:
+#   path: data/settings/toolkit_settings.json
+# memory-settings:
+#   path: data/settings/memory_settings.json
+# mcp-settings:
+#   path: data/settings/mcp_settings.json
+# knowledge-settings:
+#   path: data/settings/knowledge_settings.json
+# extension-script-settings:
+#   path: data/settings/extension_script_settings.json
