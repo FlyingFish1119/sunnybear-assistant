@@ -273,4 +273,23 @@ public class ChatSessionRepositoryImplement implements ChatSessionRepository {
         String sql = "SELECT * FROM chat_session WHERE type = ? AND json_extract(extension, ?) = ? ORDER BY update_time DESC";
         return jdbcTemplate.query(sql, rowMapper, type, "$." + jsonKey, value);
     }
+
+    @Override
+    public Map<String, Integer> countByTypeGroupByExtensionValue(String type, String jsonKey) {
+        String jsonPath = "$." + jsonKey;
+        String sql = """
+                SELECT CAST(json_extract(extension, ?) AS TEXT) AS val, COUNT(*) AS cnt
+                FROM chat_session
+                WHERE type = ? AND json_extract(extension, ?) IS NOT NULL
+                GROUP BY val
+                """;
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        jdbcTemplate.query(sql, rs -> {
+            String val = rs.getString("val");
+            if (StringUtils.hasText(val)) {
+                counts.put(val, rs.getInt("cnt"));
+            }
+        }, jsonPath, type, jsonPath);
+        return counts;
+    }
 }

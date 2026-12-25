@@ -92,6 +92,11 @@ public class ChatSessionServiceImplement implements ChatSessionService {
     }
 
     @Override
+    public Map<String, Integer> countByTypeGroupByExtensionValue(String type, String jsonKey) {
+        return chatSessionRepository.countByTypeGroupByExtensionValue(type, jsonKey);
+    }
+
+    @Override
     public ChatSession deleteById(String id) {
         ChatSession deleted = chatSessionRepository.deleteById(id);
         // 删除会话对应的文件目录

@@ -94,6 +94,11 @@ class RepoRpcChatSessionTest {
         }
 
         @Override
+        public Map<String, Integer> countByTypeGroupByExtensionValue(String type, String jsonKey) {
+            return Map.of();
+        }
+
+        @Override
         public void touchUpdateTime(String id, LocalDateTime updateTime) {
             ChatSession session = db.get(id);
             if (session != null) {

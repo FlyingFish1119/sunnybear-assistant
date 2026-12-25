@@ -49,6 +49,9 @@ public interface ChatSessionService {
     /** 按 type + extension 内 JSON 字段值查询会话，jsonKey/value 语义由插件约定 */
     public List<ChatSession> findByTypeAndExtensionValue(String type, String jsonKey, String value);
 
+    /** 按 type + extension 内 JSON 字段值分组统计会话数，避免调用方按项循环查 */
+    public Map<String, Integer> countByTypeGroupByExtensionValue(String type, String jsonKey);
+
     public ChatSession deleteById(String id);
 
     /** 将临时会话（type='temp'）转为正式会话（type='chat'）；已是正式会话则幂等返回 */

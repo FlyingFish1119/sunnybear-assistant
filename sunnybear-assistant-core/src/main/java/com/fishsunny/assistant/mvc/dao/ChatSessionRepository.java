@@ -83,4 +83,9 @@ public interface ChatSessionRepository {
      * jsonKey/value 的语义由调用方（插件）约定，核心层不感知。
      */
     public List<ChatSession> selectByTypeAndExtensionValue(String type, String jsonKey, String value);
+
+    /**
+     * 按 type + extension 内某个 JSON 字段值分组统计会话数量，用于项目列表等聚合展示，避免按项循环 N+1。
+     */
+    public Map<String, Integer> countByTypeGroupByExtensionValue(String type, String jsonKey);
 }

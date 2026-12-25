@@ -31,6 +31,18 @@ public interface ChatMessageRepository {
     public List<ChatMessage> selectBySessionId(String sessionId);
 
     /**
+     * 轻量查询某会话全部消息的树拓扑（仅 id / session_id / parent_id / kid_index，含未激活分支，
+     * 按 create_time, rowid 排序），供分支切换、子树启停与级联删除在内存中一次性遍历，避免递归 N+1 远程 RPC。
+     */
+    public List<ChatMessage> selectTreeSkeletonBySessionId(String sessionId);
+
+    /**
+     * 原子替换某会话的全部消息（先删旧再按序批量写入），用于上下文压缩等全量重建场景，
+     * 把 N 次逐条保存合并为单次事务 RPC。
+     */
+    public List<ChatMessage> replaceBySessionId(String sessionId, List<ChatMessage> messages);
+
+    /**
      * 查询兄弟消息（同一 parentId 下的所有消息）。
      * 当 parentId 为 null 时，查询同 session 下所有根消息。
      */

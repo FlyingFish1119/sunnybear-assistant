@@ -19,6 +19,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.sql.ResultSet;
@@ -229,12 +230,94 @@ public class ChatMessageRepositoryImplement implements ChatMessageRepository {
         return results.isEmpty() ? null : results.getFirst();
     }
 
+    /** 带窗口函数兄弟统计的 RowMapper：用于 selectBySessionId 一次查询填齐 siblingCount / siblingIndex */
+    private final RowMapper<ChatMessage> rowMapperWithSibling = (set, rowNum) -> {
+        ChatMessage msg = rowMapper.mapRow(set, rowNum);
+        if (msg != null) {
+            msg.setSiblingCount(set.getInt("sibling_count"));
+            msg.setSiblingIndex(set.getInt("sibling_index"));
+        }
+        return msg;
+    };
+
+    /** 仅提取树拓扑骨架的轻量 RowMapper：不读 contents / reasoning_content / tool_calls 等大字段 */
+    private final RowMapper<ChatMessage> treeSkeletonRowMapper = (set, rowNum) -> {
+        ChatMessage msg = new ChatMessage();
+        msg.setId(set.getString("id"));
+        msg.setSessionId(set.getString("session_id"));
+        msg.setParentId(set.getString("parent_id"));
+        msg.setKidIndex(set.getString("kid_index"));
+        return msg;
+    };
+
     @Override
     public List<ChatMessage> selectBySessionId(String sessionId) {
-        // create_time 只有秒级精度，同秒内多条（如工具轮 assistant+tool）需用 rowid 兜底，
-        // 保证按写入顺序稳定返回（上下文压缩重建消息链时尤为关键）
-        String sql = "SELECT * FROM chat_message WHERE session_id = ? AND active = true ORDER BY create_time, rowid";
-        return jdbcTemplate.query(sql, rowMapper, sessionId);
+        // 用窗口函数在单次查询里顺带算出同父节点下的兄弟总数与排序位次（含未激活分支），
+        // 避免上层按消息逐条回查 selectSiblingsByParentId 引发 N+1 远程 RPC。
+        // create_time 只有秒级精度，同秒内多条（如工具轮 assistant+tool）用 rowid 兜底保序。
+        String sql = """
+                SELECT * FROM (
+                    SELECT m.*,
+                           m.rowid AS _rowid,
+                           COUNT(*) OVER (PARTITION BY CASE WHEN m.parent_id IS NULL THEN '' ELSE 'P:' || m.parent_id END) AS sibling_count,
+                           ROW_NUMBER() OVER (PARTITION BY CASE WHEN m.parent_id IS NULL THEN '' ELSE 'P:' || m.parent_id END ORDER BY m.create_time, m.rowid) - 1 AS sibling_index
+                    FROM chat_message m
+                    WHERE m.session_id = ?
+                ) sub
+                WHERE sub.active = true
+                ORDER BY sub.create_time, sub._rowid
+                """;
+        return jdbcTemplate.query(sql, rowMapperWithSibling, sessionId);
+    }
+
+    @Override
+    public List<ChatMessage> selectTreeSkeletonBySessionId(String sessionId) {
+        String sql = "SELECT id, session_id, parent_id, kid_index FROM chat_message WHERE session_id = ? ORDER BY create_time, rowid";
+        return jdbcTemplate.query(sql, treeSkeletonRowMapper, sessionId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public List<ChatMessage> replaceBySessionId(String sessionId, List<ChatMessage> messages) {
+        jdbcTemplate.update("DELETE FROM chat_message WHERE session_id = ?", sessionId);
+        if (messages == null || messages.isEmpty()) {
+            return List.of();
+        }
+        String sql = """
+                INSERT INTO chat_message
+                (session_id, id, parent_id, tool_call_id, name, role, reasoning_content, contents, tool_calls, extension, active, kid_index, create_time)
+                VALUES
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+        for (ChatMessage chatMessage : messages) {
+            String contentsJson;
+            String toolCallsJson;
+            String extensionJson;
+            try {
+                contentsJson = objectMapper.writeValueAsString(chatMessage.getContents());
+                toolCallsJson = objectMapper.writeValueAsString(chatMessage.getToolCalls());
+                extensionJson = objectMapper.writeValueAsString(chatMessage.getExtension());
+            } catch (Exception e) {
+                log.error("转换消息内容失败: {}", e.getMessage(), e);
+                throw new RuntimeException("转换消息内容失败: " + e.getMessage());
+            }
+            jdbcTemplate.update(sql,
+                    chatMessage.getSessionId(),
+                    chatMessage.getId(),
+                    chatMessage.getParentId(),
+                    chatMessage.getToolCallId(),
+                    chatMessage.getName(),
+                    chatMessage.getRole(),
+                    chatMessage.getReasoningContent(),
+                    contentsJson,
+                    toolCallsJson,
+                    extensionJson,
+                    chatMessage.getActive() == null || chatMessage.getActive(),
+                    chatMessage.getKidIndex(),
+                    chatMessage.getCreateTime().format(FORMATTER)
+            );
+        }
+        return selectBySessionId(sessionId);
     }
 
     @Override

@@ -22,7 +22,11 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -135,9 +139,11 @@ public class ChatMessageServiceImplement implements ChatMessageService {
 
         messages.removeIf(chatMessage -> !chatMessage.getActive());
 
-        // 为每条消息填充兄弟节点信息
+        // selectBySessionId 已通过窗口函数一次性填好兄弟信息；仅在缺失时（如旧版对端或单测 mock）退回逐条回查
         for (ChatMessage msg : messages) {
-            fillSiblingInfo(msg);
+            if (msg.getSiblingCount() == null || msg.getSiblingIndex() == null) {
+                fillSiblingInfo(msg);
+            }
         }
 
         return messages;
@@ -155,9 +161,10 @@ public class ChatMessageServiceImplement implements ChatMessageService {
             return 0;
         }
 
+        // 一次拉取该会话轻量树骨架，后续查兄弟、收子孙、按记忆箭头重亮全在内存完成，不再逐节点发 RPC
+        Map<String, List<ChatMessage>> childrenByParent = buildChildrenIndex(current.getSessionId());
         String parentId = current.getParentId();
-
-        List<ChatMessage> siblings = chatMessageRepository.selectSiblingsByParentId(parentId, current.getSessionId());
+        List<ChatMessage> siblings = childrenByParent.getOrDefault(parentKey(parentId), Collections.emptyList());
         if (siblings.size() <= 1) {
             return 0; // 没有其他兄弟节点，无需切换
         }
@@ -191,7 +198,7 @@ public class ChatMessageServiceImplement implements ChatMessageService {
         // 关掉离开的分支（含全部子孙）
         List<String> leaveIds = new ArrayList<>();
         leaveIds.add(messageId);
-        collectDescendantIds(messageId, leaveIds);
+        collectDescendantIds(messageId, childrenByParent, leaveIds, new HashSet<>(List.of(messageId)));
         int affected = chatMessageRepository.batchUpdateActive(leaveIds, false);
 
         // 父箭头指向被选中的目标兄弟（根级父为 null：选根只靠 active，与现状一致）
@@ -199,36 +206,43 @@ public class ChatMessageServiceImplement implements ChatMessageService {
             chatMessageRepository.updateKidIndex(parentId, target.getId());
         }
 
-        // 沿记忆重亮目标子树：kid_index 非空只续该孩子，为空则整层全亮（工具扇出/线性链）；悬空指针则停
-        affected += activateBranch(target);
+        // 沿记忆收集目标子树并一次性批量点亮：kid_index 非空只续该孩子，为空则整层全亮；悬空指针则停
+        List<String> activateIds = new ArrayList<>();
+        collectActivateBranchIds(target, childrenByParent, activateIds, new HashSet<>());
+        affected += chatMessageRepository.batchUpdateActive(activateIds, true);
 
         return affected;
     }
 
     /**
-     * 按“记忆箭头”重亮某子树：命中目标后递归，当前节点 kid_index 非空 → 只续指向的孩子；
-     * kid_index 为空 → 续全部孩子（覆盖工具扇出、单子线性链）。返回被点亮的行数。
+     * 按“记忆箭头”在内存中收集需要重亮的子树节点 ID：
+     * 当前节点 kid_index 非空 → 只续指向的孩子；为空 → 续全部孩子（覆盖工具扇出、单子线性链）。
      */
-    private int activateBranch(ChatMessage node) {
-        int affected = chatMessageRepository.updateActive(node.getId(), true);
-        List<ChatMessage> children = chatMessageRepository.selectSiblingsByParentId(node.getId(), node.getSessionId());
-        if (children.isEmpty()) {
-            return affected;
+    private void collectActivateBranchIds(ChatMessage node,
+                                          Map<String, List<ChatMessage>> childrenByParent,
+                                          List<String> collector,
+                                          Set<String> visited) {
+        if (node == null || !visited.add(node.getId())) {
+            return;
+        }
+        collector.add(node.getId());
+        List<ChatMessage> children = childrenByParent.get(parentKey(node.getId()));
+        if (CollectionUtils.isEmpty(children)) {
+            return;
         }
         String kidIndex = node.getKidIndex();
         if (StringUtils.hasText(kidIndex)) {
             for (ChatMessage child : children) {
                 if (kidIndex.equals(child.getId())) {
-                    affected += activateBranch(child);
+                    collectActivateBranchIds(child, childrenByParent, collector, visited);
                     break;
                 }
             }
         } else {
             for (ChatMessage child : children) {
-                affected += activateBranch(child);
+                collectActivateBranchIds(child, childrenByParent, collector, visited);
             }
         }
-        return affected;
     }
 
     @Override
@@ -239,8 +253,9 @@ public class ChatMessageServiceImplement implements ChatMessageService {
             throw new IllegalArgumentException("消息不存在: " + messageId);
         }
 
+        Map<String, List<ChatMessage>> childrenByParent = buildChildrenIndex(message.getSessionId());
         List<String> ids = new ArrayList<>();
-        collectDescendantIds(messageId, ids);
+        collectDescendantIds(messageId, childrenByParent, ids, new HashSet<>(List.of(messageId)));
         ids.add(messageId);
 
         return chatMessageRepository.batchUpdateActive(ids, false);
@@ -254,21 +269,47 @@ public class ChatMessageServiceImplement implements ChatMessageService {
             throw new IllegalArgumentException("消息不存在: " + messageId);
         }
 
+        Map<String, List<ChatMessage>> childrenByParent = buildChildrenIndex(message.getSessionId());
         List<String> ids = new ArrayList<>();
-        collectDescendantIds(messageId, ids);
+        collectDescendantIds(messageId, childrenByParent, ids, new HashSet<>(List.of(messageId)));
         ids.add(messageId);
 
         return chatMessageRepository.batchUpdateActive(ids, true);
     }
 
+    /** 一次查询会话树骨架并按 parentId 分组（保序） */
+    private Map<String, List<ChatMessage>> buildChildrenIndex(String sessionId) {
+        List<ChatMessage> skeleton = chatMessageRepository.selectTreeSkeletonBySessionId(sessionId);
+        Map<String, List<ChatMessage>> childrenByParent = new HashMap<>();
+        if (skeleton == null) {
+            return childrenByParent;
+        }
+        for (ChatMessage node : skeleton) {
+            childrenByParent.computeIfAbsent(parentKey(node.getParentId()), k -> new ArrayList<>()).add(node);
+        }
+        return childrenByParent;
+    }
+
+    private static String parentKey(String parentId) {
+        return parentId == null ? "" : "P:" + parentId;
+    }
+
     /**
-     * 递归收集某个消息的所有子孙消息 ID
+     * 在内存中递归收集某个消息的所有子孙消息 ID
      */
-    private void collectDescendantIds(String parentId, List<String> collector) {
-        List<ChatMessage> children = chatMessageRepository.selectSiblingsByParentId(parentId, null);
+    private void collectDescendantIds(String parentId,
+                                      Map<String, List<ChatMessage>> childrenByParent,
+                                      List<String> collector,
+                                      Set<String> visited) {
+        List<ChatMessage> children = childrenByParent.get(parentKey(parentId));
+        if (CollectionUtils.isEmpty(children)) {
+            return;
+        }
         for (ChatMessage child : children) {
-            collector.add(child.getId());
-            collectDescendantIds(child.getId(), collector);
+            if (visited.add(child.getId())) {
+                collector.add(child.getId());
+                collectDescendantIds(child.getId(), childrenByParent, collector, visited);
+            }
         }
     }
 
@@ -280,9 +321,10 @@ public class ChatMessageServiceImplement implements ChatMessageService {
             throw new IllegalArgumentException("消息不存在: " + id);
         }
 
+        Map<String, List<ChatMessage>> childrenByParent = buildChildrenIndex(message.getSessionId());
         List<String> ids = new ArrayList<>();
         ids.add(id);
-        collectDescendantIds(id, ids);
+        collectDescendantIds(id, childrenByParent, ids, new HashSet<>(List.of(id)));
 
         chatMessageRepository.deleteByIds(ids);
     }
@@ -307,16 +349,41 @@ public class ChatMessageServiceImplement implements ChatMessageService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public List<ChatMessage> replaceSessionMessages(String sessionId, List<ChatMessage> messages) throws Exception {
-        chatMessageRepository.deleteBySessionId(sessionId);
-        List<ChatMessage> saved = new ArrayList<>();
-        String parentId = null;
-        for (ChatMessage message : messages) {
-            message.setSessionId(sessionId);
-            message.setParentId(parentId);
-            ChatMessage inserted = save(message);
-            saved.add(inserted);
-            parentId = inserted.getId();
+        List<ChatMessage> prepared = new ArrayList<>(messages == null ? 0 : messages.size());
+        ChatMessage prev = null;
+        if (messages != null) {
+            for (ChatMessage message : messages) {
+                if (!message.isCanInsert()) {
+                    throw new RuntimeException("消息不能插入");
+                }
+                message.setSessionId(sessionId);
+                message.setParentId(prev == null ? null : prev.getId());
+                ChatMessageValidator.save(message);
+                message.setId(UUID.randomUUID().toString())
+                        .setCreateTime(LocalDateTime.now())
+                        .setActive(true)
+                        .setKidIndex(null);
+                // 沿用与 updateKidIndexPointer 一致的 Rule A，在内存中顺手算好前驱的 kidIndex
+                if (prev != null && shouldPointKidIndex(prev, message)) {
+                    prev.setKidIndex(message.getId());
+                }
+                prepared.add(message);
+                prev = message;
+            }
         }
-        return saved;
+        return chatMessageRepository.replaceBySessionId(sessionId, prepared);
+    }
+
+    private boolean shouldPointKidIndex(ChatMessage parent, ChatMessage child) {
+        String role = child.getRole();
+        if (ChatMessage.ROLE_TOOL.equals(role)) {
+            return false;
+        }
+        if (ChatMessage.ROLE_ASSISTANT.equals(role)
+                && ChatMessage.ROLE_ASSISTANT.equals(parent.getRole())
+                && !CollectionUtils.isEmpty(parent.getToolCalls())) {
+            return false;
+        }
+        return true;
     }
 }

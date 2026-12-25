@@ -65,10 +65,14 @@ public class ChatProjectServiceImplement implements ChatProjectService {
     @Override
     public List<ChatProject> listAll() {
         List<ChatProject> projects = chatProjectRepository.selectAll();
-        // 顺带把会话数填上，供项目行显示「N 个会话」。
-        // 没有走 count 聚合 SQL：项目数量是个人量级（几个到几十个），逐个查一遍最直白。
+        if (projects.isEmpty()) {
+            return projects;
+        }
+        // 单次 GROUP BY 聚合各项目会话数，避免远程仓储模式下按项目逐个发 RPC 的 N+1 放大
+        Map<String, Integer> counts = chatSessionService.countByTypeGroupByExtensionValue(
+                ChatProjectBindings.SESSION_TYPE, ChatProjectBindings.EXTENSION_KEY);
         for (ChatProject project : projects) {
-            project.setSessionCount(listSessions(project.getId()).size());
+            project.setSessionCount(counts.getOrDefault(project.getId(), 0));
         }
         return projects;
     }

@@ -23,6 +23,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -116,18 +117,17 @@ public class WorldKnowledgeServiceImplement implements WorldKnowledgeService {
         return worldKnowledgeRepository.deleteById(id);
     }
 
-    /** 校验知晓角色都存在且属于同一世界观 */
+    /** 校验知晓角色都存在且属于同一世界观（单次拉取同世界观角色，避免按角色 ID 循环查 N+1） */
     private void validateCharacterIds(String worldId, List<String> characterIds) {
         if (characterIds == null || characterIds.isEmpty()) {
             return;
         }
+        Set<String> validIds = worldCharacterRepository.selectByWorldId(worldId).stream()
+                .map(WorldCharacter::getId)
+                .collect(Collectors.toSet());
         for (String characterId : characterIds) {
-            WorldCharacter character = worldCharacterRepository.selectById(characterId);
-            if (character == null) {
-                throw new RuntimeException("关联角色不存在: " + characterId);
-            }
-            if (!worldId.equals(character.getWorldId())) {
-                throw new RuntimeException("关联角色不属于该世界观: " + character.getName());
+            if (!validIds.contains(characterId)) {
+                throw new RuntimeException("关联角色不存在或不属于该世界观: " + characterId);
             }
         }
     }
