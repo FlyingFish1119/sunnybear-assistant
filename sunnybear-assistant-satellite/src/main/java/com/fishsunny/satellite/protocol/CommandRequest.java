@@ -43,6 +43,10 @@ public class CommandRequest {
         public String content;
         /** 等待窗口秒数：窗口内进程结束则同步回执，否则立即回执转后台；0 = 立即转后台 */
         public Integer waitTimeoutSec;
+        /** 可选，子进程工作目录路径 */
+        public String cwd;
+        /** 可选（仅 mode=script），自定义解释器路径（如 venv 的 python.exe） */
+        public String interpreter;
 
         // ---- download / upload ----
         /** 远端（卫星机）文件绝对路径 */

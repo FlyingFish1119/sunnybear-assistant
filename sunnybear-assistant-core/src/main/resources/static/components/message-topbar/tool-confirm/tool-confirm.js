@@ -119,6 +119,7 @@ const ToolConfirm = {
             // 工具名 → 图标 / 标题映射
             iconMap: {
                 'command_tool': 'terminal',
+                'python_command_tool': 'code',
                 'file_write_tool': 'file-pen-line',
                 'file_edit_tool': 'file-code',
                 'file_delete_tool': 'trash-2',
@@ -128,6 +129,7 @@ const ToolConfirm = {
             },
             titleMap: {
                 'command_tool': '命令执行确认',
+                'python_command_tool': 'Python 代码执行确认',
                 'file_write_tool': '文件写入确认',
                 'file_edit_tool': '文件编辑确认',
                 'file_delete_tool': '文件删除确认',

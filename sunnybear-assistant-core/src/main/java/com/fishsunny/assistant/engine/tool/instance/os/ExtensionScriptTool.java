@@ -18,6 +18,7 @@ import com.fishsunny.assistant.engine.tool.framework.annotation.ToolKitComponent
 import com.fishsunny.assistant.engine.tool.instance.OSToolKit;
 import com.fishsunny.assistant.engine.tool.instance.os.executor.LocalScriptExecutor;
 import com.fishsunny.assistant.engine.tool.instance.os.executor.SatelliteScriptExecutor;
+import com.fishsunny.assistant.engine.tool.instance.os.executor.ScriptExecRequest;
 import com.fishsunny.assistant.engine.tool.instance.os.executor.ScriptExecutor;
 import com.fishsunny.assistant.engine.tool.service.extension.ExtensionScriptMeta;
 import com.fishsunny.assistant.engine.tool.service.extension.ExtensionScriptService;
@@ -87,14 +88,28 @@ public class ExtensionScriptTool implements ToolHandler {
 
             ExtensionScriptMeta meta = extensionScriptService.requireScript(arguments.getScriptName());
             Map<String, Object> params = arguments.getArguments() == null ? Map.of() : arguments.getArguments();
+            String scriptBody = extensionScriptService.renderScriptBody(meta, params);
 
             // ===== 执行分流：调用方指定 device 时经桥接在该卫星机上执行，本机路径不受影响 =====
             ChatSession chatSession = (ChatSession) context.get("chatSession");
             ScriptExecutor executor = StringUtils.hasText(arguments.getDevice())
                     ? satelliteScriptExecutor
                     : localScriptExecutor;
-            String result = executor.execute(meta, params,
-                    Boolean.TRUE.equals(arguments.getBackground()), arguments.getDevice(), chatSession.getId());
+            ScriptExecRequest request = new ScriptExecRequest(
+                    meta.getType(),
+                    scriptBody,
+                    ExtensionScriptService.scriptTitle(meta),
+                    meta.getFilePath(),
+                    NAME,
+                    Boolean.TRUE.equals(arguments.getBackground()),
+                    arguments.getDevice(),
+                    chatSession.getId(),
+                    settings.getTimeout(),
+                    settings.getMaxOutputSize(),
+                    null,
+                    null
+            );
+            String result = executor.execute(request);
             return new ToolExecutor.ToolExecuteResponse(name(), result);
 
         } catch (Exception e) {

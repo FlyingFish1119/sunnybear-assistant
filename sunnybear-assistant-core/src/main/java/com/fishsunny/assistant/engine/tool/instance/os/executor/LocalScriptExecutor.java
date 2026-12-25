@@ -14,13 +14,11 @@ import com.fishsunny.assistant.engine.tool.instance.OSToolKit;
 import com.fishsunny.assistant.engine.tool.instance.os.ExtensionScriptTool;
 import com.fishsunny.assistant.engine.tool.service.background.BackgroundToolResponseBus;
 import com.fishsunny.assistant.engine.tool.service.background.CommandTaskRegistry;
-import com.fishsunny.assistant.engine.tool.service.extension.ExtensionScriptMeta;
 import com.fishsunny.assistant.engine.tool.service.extension.ExtensionScriptService;
 import com.fishsunny.assistant.utils.ProcessUtils;
 import com.fishsunny.assistant.utils.SessionFileManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -40,15 +38,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * 本机脚本执行器：承接扩展脚本在本机的全部进程执行逻辑。
+ * 本机脚本执行器：承接扩展脚本与 Python 代码在本机的全部进程执行逻辑。
  * <ul>
- *   <li>前台：渲染脚本体、落临时脚本文件起进程，输出边跑边落盘；超时不杀进程直接转后台；
+ *   <li>前台：落临时脚本文件起进程，输出边跑边落盘；超时不杀进程直接转后台；
  *       跑完未超限删临时日志返回全文，超限保留日志只回文件标记；</li>
  *   <li>显式后台：无超时、无输出上限，输出流式写入日志文件，结束经后台总线回投。</li>
  * </ul>
  * <p>
- * 脚本元数据由调用方先行解析校验，这里只负责执行与收尾；临时脚本文件的写入与清理
- * 经 {@link ExtensionScriptService} 落地，与卫星机路径共用同一套渲染规则。
+ * 脚本正文与超时/输出限制由调用方打包进 {@link ScriptExecRequest} 传入，这里只负责执行与收尾；
+ * 临时脚本文件的写入与清理经 {@link ExtensionScriptService} 落地。
  * </p>
  */
 @Component
@@ -61,36 +59,41 @@ public class LocalScriptExecutor implements ScriptExecutor {
     private static final boolean IS_WINDOWS = System.getProperty("os.name").toLowerCase().contains("win");
 
     private final ExtensionScriptService extensionScriptService;
-    private final ExtensionScriptTool.Settings settings;
     private final SessionFileManager sessionFileManager;
     private final BackgroundToolResponseBus backgroundToolResponseBus;
     private final CommandTaskRegistry commandTaskRegistry;
 
     public LocalScriptExecutor(ExtensionScriptService extensionScriptService,
-                               @Qualifier(ExtensionScriptTool.SETTINGS) ExtensionScriptTool.Settings settings,
                                SessionFileManager sessionFileManager,
                                BackgroundToolResponseBus backgroundToolResponseBus,
                                CommandTaskRegistry commandTaskRegistry) {
         this.extensionScriptService = extensionScriptService;
-        this.settings = settings;
         this.sessionFileManager = sessionFileManager;
         this.backgroundToolResponseBus = backgroundToolResponseBus;
         this.commandTaskRegistry = commandTaskRegistry;
     }
 
     @Override
-    public String execute(ExtensionScriptMeta script, Map<String, Object> arguments, boolean background, String device, String sessionId) throws Exception {
-        if (background) {
-            return runScriptAsync(script, arguments, sessionId);
+    public String execute(ScriptExecRequest request) throws Exception {
+        if (request.background()) {
+            return runScriptAsync(request);
         }
 
-        // 渲染脚本体并落临时脚本文件（占位符替换失败、类型不支持都会在这里报错）
-        String scriptBody = extensionScriptService.renderScriptBody(script, arguments);
-        Path tempFile = extensionScriptService.writeTempScript(scriptBody, script.getType());
-        ProcessBuilder processBuilder = buildProcess(script.getType(), tempFile);
+        // 先校验工作目录，避免校验失败留下临时脚本
+        Path workingDir = resolveWorkingDir(request.cwd());
+        Path tempFile = extensionScriptService.writeTempScript(request.scriptBody(), request.scriptType());
+        ProcessBuilder processBuilder;
+        try {
+            processBuilder = buildProcess(request.scriptType(), request.interpreter(), tempFile, workingDir);
+        } catch (Exception e) {
+            extensionScriptService.deleteTempScript(tempFile);
+            throw e;
+        }
         processBuilder.redirectErrorStream(true);
 
-        long timeout = settings.getTimeout();
+        long timeout = request.timeoutSeconds() != null
+                ? request.timeoutSeconds()
+                : ExtensionScriptTool.DEFAULT_TIMEOUT_SECONDS;
         // 不限时：一次读完，用完即清理
         if (timeout < 0) {
             Process process = processBuilder.start();
@@ -115,13 +118,20 @@ public class LocalScriptExecutor implements ScriptExecutor {
         String logRelPath = OSToolKit.buildLogRelativePath(fileName);
         Path logFile;
         try {
-            logFile = sessionFileManager.prepareSessionFile(sessionId, logRelPath);
+            logFile = sessionFileManager.prepareSessionFile(request.sessionId(), logRelPath);
         } catch (IOException e) {
             extensionScriptService.deleteTempScript(tempFile);
             throw new ToolExecutor.ToolExecuteException("无法创建脚本输出目录: " + e.getMessage());
         }
 
-        Process process = processBuilder.start();
+        Process process;
+        try {
+            process = processBuilder.start();
+        } catch (Exception e) {
+            discardQuietly(logFile);
+            extensionScriptService.deleteTempScript(tempFile);
+            throw new ToolExecutor.ToolExecuteException("无法启动脚本进程: " + e.getMessage());
+        }
         Future<String> future = EXECUTOR_SERVICE.submit(() -> OSToolKit.readToFile(logFile, process));
 
         String output;
@@ -131,7 +141,7 @@ public class LocalScriptExecutor implements ScriptExecutor {
             // 超时不杀进程：脚本可能还在正常干活，杀掉只会让它白跑一趟，
             // 还会诱使模型把同一个脚本再执行一遍，制造更严重的重复占用。
             if (!future.isDone()) {
-                String taskId = handOverToBackground(future, process, script, tempFile, logFile, logRelPath, sessionId);
+                String taskId = handOverToBackground(future, process, request, tempFile, logFile, logRelPath);
                 StringBuilder sb = new StringBuilder();
                 sb.append("脚本执行时间已超过 ").append(timeout).append(" 秒，进程没有被终止，已自动转入后台继续运行。\n")
                         .append("输出日志文件: ").append(SessionFileManager.buildSessionMarker(logRelPath)).append("\n");
@@ -159,7 +169,7 @@ public class LocalScriptExecutor implements ScriptExecutor {
         // 输出限制检查：超限不再报错中断，日志文件本来就有全量输出，
         // 直接给标记由 AI 自行决定是否读取
         long outputSize = output.getBytes(StandardCharsets.UTF_8).length;
-        Long maxSize = settings.getMaxOutputSize();
+        Long maxSize = request.maxOutputSize();
         if (maxSize != null && maxSize > 0 && outputSize > maxSize) {
             String marker = SessionFileManager.buildSessionMarker(logRelPath);
             return "脚本输出过大（" + ToolKit.formatSize(outputSize) + "，超过上限 " + ToolKit.formatSize(maxSize)
@@ -170,22 +180,52 @@ public class LocalScriptExecutor implements ScriptExecutor {
         return output;
     }
 
-    /** 分平台构建脚本进程：与卫星机 ExecEngine 的启动方式保持同一套 */
-    private ProcessBuilder buildProcess(String type, Path tempFile) throws ToolExecutor.ToolExecuteException {
-        return switch (type) {
-            case "cmd" -> IS_WINDOWS
-                    ? new ProcessBuilder("cmd.exe", "/c", tempFile.toString())
-                    : new ProcessBuilder("bash", tempFile.toString());
-            case "powershell" -> IS_WINDOWS
-                    ? new ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tempFile.toString())
-                    : new ProcessBuilder("pwsh", "-NoProfile", "-File", tempFile.toString());
-            case "python" -> IS_WINDOWS
-                    ? new ProcessBuilder("python", tempFile.toString())
-                    : new ProcessBuilder("python3", tempFile.toString());
-            case "bash" -> new ProcessBuilder("bash", tempFile.toString());
-            default -> throw new ToolExecutor.ToolExecuteException(
-                    "不支持的脚本类型: " + type + "，支持的类型: cmd, powershell, python, bash");
-        };
+    /** 校验并解析可选的工作目录 */
+    private Path resolveWorkingDir(String cwd) throws ToolExecutor.ToolExecuteException {
+        if (!StringUtils.hasText(cwd)) {
+            return null;
+        }
+        Path path = Path.of(cwd.trim());
+        if (!Files.exists(path) || !Files.isDirectory(path)) {
+            throw new ToolExecutor.ToolExecuteException("工作目录不存在或不是有效目录: " + path);
+        }
+        return path;
+    }
+
+    /** 分平台构建脚本进程：支持自定义解释器与工作目录，Python 进程统一开启 UTF-8 与无缓冲输出 */
+    private ProcessBuilder buildProcess(String type, String interpreter, Path tempFile, Path workingDir)
+            throws ToolExecutor.ToolExecuteException {
+        // 传绝对路径：切换工作目录（cwd）后，相对路径的临时脚本会找不到
+        String scriptPath = tempFile.toAbsolutePath().normalize().toString();
+        ProcessBuilder builder;
+        if (StringUtils.hasText(interpreter)) {
+            builder = new ProcessBuilder(interpreter.trim(), scriptPath);
+        } else {
+            builder = switch (type) {
+                case "cmd" -> IS_WINDOWS
+                        ? new ProcessBuilder("cmd.exe", "/c", scriptPath)
+                        : new ProcessBuilder("bash", scriptPath);
+                case "powershell" -> IS_WINDOWS
+                        ? new ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+                        : new ProcessBuilder("pwsh", "-NoProfile", "-File", scriptPath);
+                case "python" -> IS_WINDOWS
+                        ? new ProcessBuilder("python", scriptPath)
+                        : new ProcessBuilder("python3", scriptPath);
+                case "bash" -> new ProcessBuilder("bash", scriptPath);
+                default -> throw new ToolExecutor.ToolExecuteException(
+                        "不支持的脚本类型: " + type + "，支持的类型: cmd, powershell, python, bash");
+            };
+        }
+        if (workingDir != null) {
+            builder.directory(workingDir.toFile());
+        }
+        if ("python".equalsIgnoreCase(type)) {
+            Map<String, String> env = builder.environment();
+            env.put("PYTHONUTF8", "1");
+            env.put("PYTHONIOENCODING", "utf-8");
+            env.put("PYTHONUNBUFFERED", "1");
+        }
+        return builder;
     }
 
     /** 正常收尾时清掉临时日志文件；清不掉也无所谓，残留文件不影响任何逻辑 */
@@ -203,19 +243,11 @@ public class LocalScriptExecutor implements ScriptExecutor {
      * <p>
      * 从超时那一刻起这个脚本就算「后台任务」了，同步登记进 {@link CommandTaskRegistry}，
      * 面板上立刻能看到进度、也能被手动结束。
-     *
-     * @param future     读取输出的任务
-     * @param process    仍在运行的子进程
-     * @param script     脚本元数据
-     * @param tempFile   临时脚本文件
-     * @param logFile    输出日志文件
-     * @param logRelPath 日志相对会话文件目录的路径（{@code logs/xxx.log}）
-     * @param sessionId  会话 id
      */
-    private String handOverToBackground(Future<String> future, Process process, ExtensionScriptMeta script,
-                                        Path tempFile, Path logFile, String logRelPath, String sessionId) {
+    private String handOverToBackground(Future<String> future, Process process, ScriptExecRequest request,
+                                        Path tempFile, Path logFile, String logRelPath) {
         CommandTaskRegistry.RunningTask task = commandTaskRegistry.register(
-                sessionId, CommandTaskRegistry.TaskType.SCRIPT, ExtensionScriptService.scriptTitle(script), logRelPath, process);
+                request.sessionId(), CommandTaskRegistry.TaskType.SCRIPT, request.title(), logRelPath, process);
         // 同步路径上取好 id：既回给模型拿去 wait，也供异步收尾摘任务
         final String taskId = task == null ? null : task.getId();
         EXECUTOR_SERVICE.submit(() -> {
@@ -242,7 +274,7 @@ public class LocalScriptExecutor implements ScriptExecutor {
             } else {
                 OSToolKit.appendFooter(logFile, "脚本执行完成，退出码: " + finalExitCode);
             }
-            notifyBackgroundFinish(sessionId, script, logFile, logRelPath, finalExitCode, failure, killed);
+            notifyBackgroundFinish(request, logRelPath, finalExitCode, failure, killed);
             return null;
         });
         return taskId;
@@ -259,17 +291,18 @@ public class LocalScriptExecutor implements ScriptExecutor {
      *   <li>返回文件路径 —— AI 可通过 session_file_tool 或 file_read_tool 查看输出</li>
      * </ul>
      * </p>
-     *
-     * @param script    脚本元数据
-     * @param arguments 脚本参数
-     * @param sessionId 会话 ID，用于确定日志文件目录
-     * @return 包含日志文件路径与后台任务 ID 的提示文本
      */
-    private String runScriptAsync(ExtensionScriptMeta script, Map<String, Object> arguments, String sessionId) throws Exception {
-        // 1. 同步准备脚本（渲染、写临时文件、构建进程），错误即时反馈
-        String scriptBody = extensionScriptService.renderScriptBody(script, arguments);
-        Path tempFile = extensionScriptService.writeTempScript(scriptBody, script.getType());
-        ProcessBuilder processBuilder = buildProcess(script.getType(), tempFile);
+    private String runScriptAsync(ScriptExecRequest request) throws Exception {
+        // 1. 同步准备脚本（校验目录、写临时文件、构建进程），错误即时反馈
+        Path workingDir = resolveWorkingDir(request.cwd());
+        Path tempFile = extensionScriptService.writeTempScript(request.scriptBody(), request.scriptType());
+        ProcessBuilder processBuilder;
+        try {
+            processBuilder = buildProcess(request.scriptType(), request.interpreter(), tempFile, workingDir);
+        } catch (Exception e) {
+            extensionScriptService.deleteTempScript(tempFile);
+            throw e;
+        }
         processBuilder.redirectErrorStream(true);
 
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS"));
@@ -278,8 +311,9 @@ public class LocalScriptExecutor implements ScriptExecutor {
         String logRelPath = OSToolKit.buildLogRelativePath(fileName);
         Path logFile;
         try {
-            logFile = sessionFileManager.prepareSessionFile(sessionId, logRelPath);
+            logFile = sessionFileManager.prepareSessionFile(request.sessionId(), logRelPath);
         } catch (IOException e) {
+            extensionScriptService.deleteTempScript(tempFile);
             throw new ToolExecutor.ToolExecuteException("无法创建后台输出目录: " + e.getMessage());
         }
 
@@ -290,10 +324,20 @@ public class LocalScriptExecutor implements ScriptExecutor {
             headerWriter.newLine();
             headerWriter.write("启动时间: " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
             headerWriter.newLine();
-            headerWriter.write("脚本: " + script.getName() + " (" + script.getType() + ")");
+            headerWriter.write("脚本: " + request.title());
             headerWriter.newLine();
-            headerWriter.write("脚本文件: " + script.getFilePath());
-            headerWriter.newLine();
+            if (StringUtils.hasText(request.sourceLabel())) {
+                headerWriter.write("脚本文件: " + request.sourceLabel());
+                headerWriter.newLine();
+            }
+            if (workingDir != null) {
+                headerWriter.write("工作目录: " + workingDir);
+                headerWriter.newLine();
+            }
+            if (StringUtils.hasText(request.interpreter())) {
+                headerWriter.write("解释器: " + request.interpreter().trim());
+                headerWriter.newLine();
+            }
             headerWriter.write("日志文件: " + SessionFileManager.buildSessionMarker(logRelPath));
             headerWriter.newLine();
             headerWriter.write("=".repeat(60));
@@ -301,6 +345,7 @@ public class LocalScriptExecutor implements ScriptExecutor {
             headerWriter.newLine();
             headerWriter.flush();
         } catch (IOException e) {
+            extensionScriptService.deleteTempScript(tempFile);
             throw new ToolExecutor.ToolExecuteException("无法写入后台日志文件 [" + SessionFileManager.buildSessionMarker(logRelPath) + "]: " + e.getMessage());
         }
 
@@ -313,12 +358,12 @@ public class LocalScriptExecutor implements ScriptExecutor {
             extensionScriptService.deleteTempScript(tempFile);
             throw new ToolExecutor.ToolExecuteException("无法启动后台脚本: " + e.getMessage());
         }
-        CommandTaskRegistry.RunningTask task = commandTaskRegistry.register(sessionId, CommandTaskRegistry.TaskType.SCRIPT,
-                ExtensionScriptService.scriptTitle(script), logRelPath, process);
+        CommandTaskRegistry.RunningTask task = commandTaskRegistry.register(request.sessionId(), CommandTaskRegistry.TaskType.SCRIPT,
+                request.title(), logRelPath, process);
         final String taskId = task == null ? null : task.getId();
 
         // 4. 守护线程只负责流式写日志、等退出、收尾投递
-        Thread thread = new Thread(() -> runScriptToFile(script, tempFile, logFile, logRelPath, sessionId, process, task),
+        Thread thread = new Thread(() -> runScriptToFile(request, tempFile, logFile, logRelPath, process, task),
                 "script-executor-" + timestamp);
         thread.setDaemon(true);
         thread.start();
@@ -340,10 +385,8 @@ public class LocalScriptExecutor implements ScriptExecutor {
     /**
      * 在后台执行已准备的脚本，将输出流式写入日志文件，结束后写入退出码和结束时间，
      * 并把收尾结果投递到后台总线（等下一次「有消息落地」的时机挂进对话）。
-     *
-     * @param sessionId 启动后台任务时捕获的会话 id（异步线程里上下文早已出栈，只能靠调用方捕获）
      */
-    private void runScriptToFile(ExtensionScriptMeta script, Path tempFile, Path logFile, String logRelPath, String sessionId,
+    private void runScriptToFile(ScriptExecRequest request, Path tempFile, Path logFile, String logRelPath,
                                  Process process, CommandTaskRegistry.RunningTask task) {
         Integer exitCode = null;
         String failure = null;
@@ -370,7 +413,7 @@ public class LocalScriptExecutor implements ScriptExecutor {
             OSToolKit.appendFooter(logFile, "脚本执行完成，退出码: " + exitCode);
         }
         // 成功或异常都要收尾投递
-        notifyBackgroundFinish(sessionId, script, logFile, logRelPath, exitCode, failure, killed);
+        notifyBackgroundFinish(request, logRelPath, exitCode, failure, killed);
     }
 
     /**
@@ -378,16 +421,8 @@ public class LocalScriptExecutor implements ScriptExecutor {
      * <p>
      * 投递内容只写「退出码/异常 + 脚本标识 + 日志路径」，刻意不带日志尾部：脚本输出单行长度不可控，
      * 一行几十万字符的日志会把整段对话的上下文直接撑爆，要看内容让模型自己去读文件。
-     *
-     * @param sessionId  启动后台任务时捕获的会话 id
-     * @param script     脚本元数据（取名称与类型）
-     * @param logFile    输出日志文件
-     * @param logRelPath 日志相对会话文件目录的路径（{@code logs/xxx.log}）
-     * @param exitCode   退出码；执行异常时为 null
-     * @param failure    异常信息；正常结束时为 null
-     * @param killed     是否由用户从面板手动结束
      */
-    private void notifyBackgroundFinish(String sessionId, ExtensionScriptMeta script, Path logFile, String logRelPath,
+    private void notifyBackgroundFinish(ScriptExecRequest request, String logRelPath,
                                         Integer exitCode, String failure, boolean killed) {
         StringBuilder text = new StringBuilder();
         if (killed) {
@@ -398,9 +433,10 @@ public class LocalScriptExecutor implements ScriptExecutor {
         } else {
             text.append("脚本执行完成，退出码: ").append(exitCode);
         }
-        text.append("\n脚本: ").append(ExtensionScriptService.scriptTitle(script));
+        text.append("\n脚本: ").append(request.title());
         text.append("\n日志文件: ").append(SessionFileManager.buildSessionMarker(logRelPath));
 
-        backgroundToolResponseBus.post(sessionId, ExtensionScriptTool.NAME, text.toString());
+        String toolName = StringUtils.hasText(request.toolName()) ? request.toolName() : ExtensionScriptTool.NAME;
+        backgroundToolResponseBus.post(request.sessionId(), toolName, text.toString());
     }
 }

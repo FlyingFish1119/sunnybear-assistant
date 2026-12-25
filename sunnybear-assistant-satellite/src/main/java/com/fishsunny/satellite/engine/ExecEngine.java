@@ -110,6 +110,13 @@ public class ExecEngine {
         Process process;
         Path tempScript = null;
         try {
+            Path workingDir = null;
+            if (p.cwd != null && !p.cwd.isBlank()) {
+                workingDir = Paths.get(p.cwd.trim());
+                if (!Files.exists(workingDir) || !Files.isDirectory(workingDir)) {
+                    throw new IOException("工作目录不存在或不是有效目录: " + workingDir);
+                }
+            }
             ProcessBuilder builder;
             if ("command".equals(mode)) {
                 String[] shell = IS_WINDOWS ? WINDOWS_SHELL : LINUX_SHELL;
@@ -119,9 +126,12 @@ public class ExecEngine {
                     throw new IOException("mode=script 时参数 scriptType 不能为空");
                 }
                 tempScript = writeTempScript(taskId, p.scriptType, content);
-                builder = buildScriptProcess(p.scriptType, tempScript);
+                builder = buildScriptProcess(p.scriptType, p.interpreter, tempScript);
             } else {
                 throw new IOException("不支持的 mode: " + mode + "，支持: command, script");
+            }
+            if (workingDir != null) {
+                builder.directory(workingDir.toFile());
             }
             builder.redirectErrorStream(true);
             process = builder.start();
@@ -248,21 +258,34 @@ public class ExecEngine {
     // ==================== 进程构造 ====================
 
     /** 与核心端 LocalScriptExecutor.buildProcess 同一套分平台启动方式。 */
-    private ProcessBuilder buildScriptProcess(String scriptType, Path scriptFile) throws IOException {
-        return switch (scriptType) {
-            case "cmd" -> IS_WINDOWS
-                    ? new ProcessBuilder("cmd.exe", "/c", scriptFile.toString())
-                    : new ProcessBuilder("bash", scriptFile.toString());
-            case "powershell" -> IS_WINDOWS
-                    ? new ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptFile.toString())
-                    : new ProcessBuilder("pwsh", "-NoProfile", "-File", scriptFile.toString());
-            case "python" -> IS_WINDOWS
-                    ? new ProcessBuilder("python", scriptFile.toString())
-                    : new ProcessBuilder("python3", scriptFile.toString());
-            case "bash" -> new ProcessBuilder("bash", scriptFile.toString());
-            default -> throw new IOException(
-                    "不支持的脚本类型: " + scriptType + "，支持的类型: cmd, powershell, python, bash");
-        };
+    private ProcessBuilder buildScriptProcess(String scriptType, String interpreter, Path scriptFile) throws IOException {
+        String scriptPath = scriptFile.toAbsolutePath().normalize().toString();
+        ProcessBuilder builder;
+        if (interpreter != null && !interpreter.isBlank()) {
+            builder = new ProcessBuilder(interpreter.trim(), scriptPath);
+        } else {
+            builder = switch (scriptType) {
+                case "cmd" -> IS_WINDOWS
+                        ? new ProcessBuilder("cmd.exe", "/c", scriptPath)
+                        : new ProcessBuilder("bash", scriptPath);
+                case "powershell" -> IS_WINDOWS
+                        ? new ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+                        : new ProcessBuilder("pwsh", "-NoProfile", "-File", scriptPath);
+                case "python" -> IS_WINDOWS
+                        ? new ProcessBuilder("python", scriptPath)
+                        : new ProcessBuilder("python3", scriptPath);
+                case "bash" -> new ProcessBuilder("bash", scriptPath);
+                default -> throw new IOException(
+                        "不支持的脚本类型: " + scriptType + "，支持的类型: cmd, powershell, python, bash");
+            };
+        }
+        if ("python".equalsIgnoreCase(scriptType)) {
+            Map<String, String> env = builder.environment();
+            env.put("PYTHONUTF8", "1");
+            env.put("PYTHONIOENCODING", "utf-8");
+            env.put("PYTHONUNBUFFERED", "1");
+        }
+        return builder;
     }
 
     private Path writeTempScript(String taskId, String scriptType, String content) throws IOException {

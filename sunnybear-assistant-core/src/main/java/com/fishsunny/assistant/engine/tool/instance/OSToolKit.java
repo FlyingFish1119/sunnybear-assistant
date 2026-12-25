@@ -43,7 +43,7 @@ public class OSToolKit extends ToolKit {
 
     @Override
     public String description() {
-        return "执行命令行与扩展脚本";
+        return "执行命令行、Python 代码与扩展脚本";
     }
 
     /** 运行日志子目录名，相对会话文件目录（file/logs）——命令与扩展脚本的输出统一收在这里，不跟用户文件混在顶层 */

@@ -13,21 +13,19 @@ import com.fishsunny.assistant.engine.tool.framework.ToolKit;
 import com.fishsunny.assistant.engine.tool.instance.OSToolKit;
 import com.fishsunny.assistant.engine.tool.instance.os.ExtensionScriptTool;
 import com.fishsunny.assistant.engine.tool.service.background.CommandTaskRegistry;
-import com.fishsunny.assistant.engine.tool.service.extension.ExtensionScriptMeta;
-import com.fishsunny.assistant.engine.tool.service.extension.ExtensionScriptService;
 import com.fishsunny.assistant.engine.tool.service.satellite.dto.ExecResult;
 import com.fishsunny.assistant.engine.tool.service.satellite.service.SatelliteBridgeService;
 import com.fishsunny.assistant.utils.SessionFileManager;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 卫星机脚本执行器：参数在本机完成 {{}} 渲染，向 {@link SatelliteBridgeService} 发送
- * mode=script 的 exec 请求，渲染后的正文与 scriptType 一并下发。
+ * 卫星机脚本执行器：向 {@link SatelliteBridgeService} 发送 mode=script 的 exec 请求，
+ * 把已就绪的脚本正文、scriptType 与可选的 cwd / interpreter 一并下发。
  * <p>
  * 输出落盘与超限处理与本机路径完全同一套规矩：等待窗口内结束且未超限的输出直接返回全文、
  * 不落任何会话日志；超限才把全量落盘到会话 logs/ 目录并只回文件标记。等待窗口内未结束则
@@ -38,45 +36,42 @@ import java.util.Map;
 @Component
 public class SatelliteScriptExecutor implements ScriptExecutor {
 
-    private final ExtensionScriptService extensionScriptService;
-    private final ExtensionScriptTool.Settings settings;
     private final SatelliteBridgeService satelliteBridgeService;
     private final SessionFileManager sessionFileManager;
 
-    public SatelliteScriptExecutor(ExtensionScriptService extensionScriptService,
-                                   @Qualifier(ExtensionScriptTool.SETTINGS) ExtensionScriptTool.Settings settings,
-                                   SatelliteBridgeService satelliteBridgeService,
+    public SatelliteScriptExecutor(SatelliteBridgeService satelliteBridgeService,
                                    SessionFileManager sessionFileManager) {
-        this.extensionScriptService = extensionScriptService;
-        this.settings = settings;
         this.satelliteBridgeService = satelliteBridgeService;
         this.sessionFileManager = sessionFileManager;
     }
 
     @Override
-    public String execute(ExtensionScriptMeta script, Map<String, Object> arguments, boolean background, String device, String sessionId) throws Exception {
+    public String execute(ScriptExecRequest request) throws Exception {
         try {
-            String deviceId = device.trim();
-            String title = ExtensionScriptService.scriptTitle(script);
-
-            String content = extensionScriptService.renderScriptBody(script, arguments);
+            String deviceId = request.device().trim();
             String taskId = SatelliteBridgeService.newTaskId();
             String logName = "bridge_script_" + taskId + ".log";
             String logRelPath = OSToolKit.buildLogRelativePath(logName);
 
-            Long timeout = settings.getTimeout();
-            long waitTimeoutSec = background
+            Long timeout = request.timeoutSeconds();
+            long waitTimeoutSec = request.background()
                     ? 0 : (timeout != null && timeout > 0 ? timeout : ExtensionScriptTool.DEFAULT_TIMEOUT_SECONDS);
 
             Map<String, Object> execParams = new LinkedHashMap<>();
             execParams.put("taskId", taskId);
             execParams.put("mode", "script");
-            execParams.put("scriptType", script.getType());
-            execParams.put("content", content);
+            execParams.put("scriptType", request.scriptType());
+            execParams.put("content", request.scriptBody());
             execParams.put("waitTimeoutSec", (int) waitTimeoutSec);
+            if (StringUtils.hasText(request.cwd())) {
+                execParams.put("cwd", request.cwd().trim());
+            }
+            if (StringUtils.hasText(request.interpreter())) {
+                execParams.put("interpreter", request.interpreter().trim());
+            }
 
-            ExecResult result = satelliteBridgeService.sendExecCommand(deviceId, taskId, sessionId,
-                    CommandTaskRegistry.TaskType.BRIDGE_SCRIPT, title, logRelPath, background, execParams);
+            ExecResult result = satelliteBridgeService.sendExecCommand(deviceId, taskId, request.sessionId(),
+                    CommandTaskRegistry.TaskType.BRIDGE_SCRIPT, request.title(), logRelPath, request.background(), execParams);
 
             if (Boolean.TRUE.equals(result.getFinished())) {
                 Integer exitCode = result.getExitCode();
@@ -87,9 +82,9 @@ public class SatelliteScriptExecutor implements ScriptExecutor {
                 }
                 // 本机同款规矩：未超限直接返回全文，不落盘；超限全量落会话日志，只回标记
                 long outputSize = fullOutput.getBytes(StandardCharsets.UTF_8).length;
-                Long maxSize = settings.getMaxOutputSize();
+                Long maxSize = request.maxOutputSize();
                 if (maxSize != null && maxSize > 0 && outputSize > maxSize) {
-                    String marker = OSToolKit.persistBridgeLog(sessionFileManager, sessionId, logName, fullOutput);
+                    String marker = OSToolKit.persistBridgeLog(sessionFileManager, request.sessionId(), logName, fullOutput);
                     return "脚本输出过大（" + ToolKit.formatSize(outputSize) + "，超过上限 " + ToolKit.formatSize(maxSize)
                             + "），已保存到会话文件：" + marker + "。如需查看完整输出，请用 file_read_tool 读取该文件。";
                 }
@@ -98,7 +93,7 @@ public class SatelliteScriptExecutor implements ScriptExecutor {
 
             // 等待窗口内未结束：桥接服务已在收到回执时建好日志文件并完成 BRIDGE_SCRIPT 登记，
             // 输出正随 task_log 实时追加进该文件——文案与本机路径逐字对齐
-            if (background) {
+            if (request.background()) {
                 return "脚本已在卫星机后台启动执行。\n"
                         + "后台任务 ID: " + taskId + "\n"
                         + "输出日志文件: " + SessionFileManager.buildSessionMarker(logRelPath) + "\n"
