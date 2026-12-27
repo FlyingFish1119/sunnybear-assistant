@@ -22,7 +22,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fishsunny.assistant.remote.config.RemoteRepositoryProperties;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.stereotype.Component;
+import org.springframework.util.ClassUtils;
 import org.springframework.web.socket.WebSocketSession;
 
 import java.lang.reflect.InvocationTargetException;
@@ -155,12 +157,14 @@ public class RepoRpcFrameHandler {
         }
         List<Object> args = request.args() == null ? List.of() : request.args();
         // 按方法名 + 参数数定位。本项目的 Repository 没有重载，够用；有重载需再按类型消歧
-        Method method = findMethod(bean.getClass(), request.method(), args.size());
+        Method method = findMethod(bean, request.repo(), request.method(), args.size());
         if (method == null) {
             throw new NoSuchMethodException(request.repo() + "." + request.method() + " 参数数 " + args.size());
         }
-        // 关键：用接口上声明的参数类型（而不是运行时 bean 的类型）来还原每个参数。
-        // 这样 int/long 会正确转回包装类型、Map<String,Object> 能还原成 Map、null 原样保持。
+        // 关键：用接口上声明的参数类型来还原每个参数，并用该接口方法调用代理 bean。
+        // CGLIB / JDK 动态代理类生成的方法不带泛型签名，若取 bean.getClass() 的方法会把 List<ChatMessage>
+        // 退化成裸 List（元素残留 LinkedHashMap）；接口 Method.invoke(代理bean, ...) 仍会派发到代理对象，
+        // Spring 事务等切面照常生效。
         Object[] converted = new Object[args.size()];
         for (int i = 0; i < args.size(); i++) {
             Type parameterType = method.getGenericParameterTypes()[i];
@@ -169,9 +173,37 @@ public class RepoRpcFrameHandler {
         return method.invoke(bean, converted);
     }
 
-    private Method findMethod(Class<?> clazz, String name, int argCount) {
+    private Method findMethod(Object bean, String repoName, String methodName, int argCount) {
+        Class<?> targetClass = AopUtils.getTargetClass(bean);
+        Class<?>[] interfaces = ClassUtils.getAllInterfacesForClass(targetClass);
+
+        // 1. 优先找客户端请求的同名接口（request.repo() 即接口简名）
+        for (Class<?> iface : interfaces) {
+            if (iface.getSimpleName().equals(repoName)) {
+                Method method = findMethod(iface, bean, methodName, argCount);
+                if (method != null) {
+                    return method;
+                }
+            }
+        }
+        // 2. 其余接口上的声明
+        for (Class<?> iface : interfaces) {
+            Method method = findMethod(iface, bean, methodName, argCount);
+            if (method != null) {
+                return method;
+            }
+        }
+        // 3. 目标实现类（AopUtils 已穿透 CGLIB 代理）→ 代理类本身兜底
+        Method method = findMethod(targetClass, bean, methodName, argCount);
+        return method != null ? method : findMethod(bean.getClass(), bean, methodName, argCount);
+    }
+
+    private Method findMethod(Class<?> clazz, Object bean, String name, int argCount) {
         for (Method method : clazz.getMethods()) {
-            if (method.getName().equals(name) && method.getParameterCount() == argCount) {
+            if (!method.isBridge()
+                    && method.getDeclaringClass().isInstance(bean)
+                    && method.getName().equals(name)
+                    && method.getParameterCount() == argCount) {
                 return method;
             }
         }
